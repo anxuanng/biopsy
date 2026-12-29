@@ -115,3 +115,23 @@ test "crop_dib_pixelate_polygon_and_png_round_trip" {
     let decoded = image.decode(png.view_of(), image.Caps.default())?
     assert(decoded.w == 8u32 && decoded.h == 8u32)
 }
+
+test "shutter_wav_has_valid_riff_header" {
+    let wav = biopsy.core.sound.shutter_wav()
+    assert(wav.len() > 44u64)
+    assert(wav[0u64] == 82u8 && wav[1u64] == 73u8 && wav[2u64] == 70u8 && wav[3u64] == 70u8)
+    assert(wav[8u64] == 87u8 && wav[9u64] == 65u8 && wav[10u64] == 86u8 && wav[11u64] == 69u8)
+    assert(wav[20u64] == 1u8 && wav[22u64] == 1u8 && wav[34u64] == 16u8)
+}
+
+test "particle_system_trails_bursts_and_expires" {
+    let sys = biopsy.core.particles.new_system(42u32)
+    assert(biopsy.core.particles.is_empty(sys))
+    biopsy.core.particles.trail(mut sys, 100.0f32, 100.0f32, 255u8, 128u8, 64u8)
+    assert(sys.items.len() == 3u64)
+    biopsy.core.particles.burst(mut sys, 200.0f32, 200.0f32, 200u8, 200u8, 200u8, 20u32)
+    assert(sys.items.len() == 23u64)
+    biopsy.core.particles.hurry(mut sys, 0.05f32)
+    biopsy.core.particles.advance(mut sys, 0.10f32)
+    assert(biopsy.core.particles.is_empty(sys))
+}

@@ -35,6 +35,7 @@ extern service Win32 {
     fn close_clipboard() -> i32 = "CloseClipboard"
     fn empty_clipboard() -> i32 = "EmptyClipboard"
     fn set_clipboard_data(format: u32, hmem: u64) -> u64 = "SetClipboardData"
+    fn register_clipboard_format_a(name: std.ffi.CStr) -> u32 = "RegisterClipboardFormatA"
     fn create_compatible_dc(hdc: u64) -> u64 = "CreateCompatibleDC"
     fn delete_dc(hdc: u64) -> i32 = "DeleteDC"
     fn create_compatible_bitmap(hdc: u64, w: i32, h: i32) -> u64 = "CreateCompatibleBitmap"
@@ -47,6 +48,23 @@ extern service Win32 {
     fn global_unlock(hmem: u64) -> i32 = "GlobalUnlock"
     fn global_free(hmem: u64) -> u64 = "GlobalFree"
     fn rtl_move_memory(dst: std.ffi.MutPtr<u8>, @ptr src: [u8], len: u64) = "RtlMoveMemory"
+    fn dwm_set_attr(hwnd: u64, attr: u32, @ptr val: [u8], size: u32) -> i32 = "DwmSetWindowAttribute"
+    fn dwm_get_attr(hwnd: u64, attr: u32, @ptr mut val: [u8], size: u32) -> i32 = "DwmGetWindowAttribute"
+    fn dwm_flush() -> i32 = "DwmFlush"
+    fn get_top_window(hwnd: u64) -> u64 = "GetTopWindow"
+    fn get_window(hwnd: u64, cmd: u32) -> u64 = "GetWindow"
+    fn is_window_visible(hwnd: u64) -> i32 = "IsWindowVisible"
+    fn is_iconic(hwnd: u64) -> i32 = "IsIconic"
+    fn get_window_long_w(hwnd: u64, index: i32) -> i32 = "GetWindowLongW"
+    fn get_window_thread_pid(hwnd: u64, mut pid: u32) -> u32 = "GetWindowThreadProcessId"
+    fn get_current_pid() -> u32 = "GetCurrentProcessId"
+    fn reg_get_value_w(hkey: u64, @ptr subkey: [u16], @ptr value: [u16], flags: u32, mut typ: u32, @ptr mut data: [u8], mut size: u32) -> i32 = "RegGetValueW"
+    fn play_sound_w(@ptr sound: [u8], hmod: u64, flags: u32) -> i32 = "PlaySoundW"
+    fn get_local_time(@ptr mut st: [u8]) = "GetLocalTime"
+    fn get_env_a(name: std.ffi.CStr, @ptr mut buf: [u8], size: u32) -> u32 = "GetEnvironmentVariableA"
+    fn free_console() -> i32 = "FreeConsole"
+    fn sleep_ms(ms: u32) = "Sleep"
+    fn get_module_filename_w(hmod: u64, @ptr mut buf: [u16], size: u32) -> u32 = "GetModuleFileNameW"
 }
 
 const DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2: i64 = -4i64
@@ -62,30 +80,74 @@ const ENUM_CURRENT_SETTINGS: u32 = 0xFFFFFFFFu32
 const SRCCOPY_CAPTUREBLT: u32 = 0x40CC0020u32
 const GMEM_MOVEABLE: u32 = 0x0002u32
 const CF_DIB: u32 = 8u32
-
-// Verified against Windows SDK headers:
-// DISPLAY_DEVICEA: size 424, cb=0, DeviceName=4..36, StateFlags=164
-// DEVMODEA: size 156, dmSize=36, dmPosition=(44,48), dmPelsWidth=108, dmPelsHeight=112
+const CF_UNICODETEXT: u32 = 13u32
+const DWMWA_TRANSITIONS_FORCEDISABLED: u32 = 3u32
+const DWMWA_EXTENDED_FRAME_BOUNDS: u32 = 9u32
+const DWMWA_CLOAKED: u32 = 14u32
+const GW_HWNDNEXT: u32 = 2u32
+const GWL_EXSTYLE: i32 = -20i32
+const WS_EX_TRANSPARENT: u32 = 0x20u32
+const HKEY_CURRENT_USER: u64 = 0x80000001u64
+const RRF_RT_REG_DWORD: u32 = 0x10u32
+const SND_MEMORY: u32 = 0x0004u32
+const SND_ASYNC: u32 = 0x0001u32
+const SND_NODEFAULT: u32 = 0x0002u32
 const DISPLAY_DEVICEA_SIZE: u64 = 424u64
 const DEVMODEA_SIZE: u64 = 156u64
 
-fn read_u16_le(bytes: [u8], off: u64) -> u16 {
+pub fn utf16_nul(s: str) -> Vec<u16> {
+    let out: Vec<u16> = Vec.with_capacity(std.text.len(s) + 1u64)
+    let i: u64 = 0u64
+    let n = std.text.len(s)
+    while i < n {
+        let b = std.text.byte(s, i)
+        if b < 128u8 {
+            out.push(b.to_u16())
+            i += 1u64
+        } else if b < 224u8 && i + 1u64 < n {
+            let cp = ((b & 0x1Fu8).to_u32() << 6u32) | (std.text.byte(s, i + 1u64) & 0x3Fu8).to_u32()
+            out.push(cp.to_u16())
+            i += 2u64
+        } else if b < 240u8 && i + 2u64 < n {
+            let cp = ((b & 0x0Fu8).to_u32() << 12u32)
+                | ((std.text.byte(s, i + 1u64) & 0x3Fu8).to_u32() << 6u32)
+                | (std.text.byte(s, i + 2u64) & 0x3Fu8).to_u32()
+            out.push(cp.to_u16())
+            i += 3u64
+        } else if i + 3u64 < n {
+            let cp = ((b & 0x07u8).to_u32() << 18u32)
+                | ((std.text.byte(s, i + 1u64) & 0x3Fu8).to_u32() << 12u32)
+                | ((std.text.byte(s, i + 2u64) & 0x3Fu8).to_u32() << 6u32)
+                | (std.text.byte(s, i + 3u64) & 0x3Fu8).to_u32()
+            let adj = cp - 0x10000u32
+            out.push((0xD800u32 + (adj >> 10u32)).to_u16())
+            out.push((0xDC00u32 + (adj & 0x3FFu32)).to_u16())
+            i += 4u64
+        } else {
+            i += 1u64
+        }
+    }
+    out.push(0u16)
+    out
+}
+
+pub fn read_u16_le(bytes: [u8], off: u64) -> u16 {
     bytes[off].to_u16() | (bytes[off + 1u64].to_u16() << 8u16)
 }
 
-fn write_u16_le(mut bytes: Vec<u8>, off: u64, v: u16) {
+pub fn write_u16_le(mut bytes: Vec<u8>, off: u64, v: u16) {
     bytes[off] = (v & 0xFFu16).to_u8()
     bytes[off + 1u64] = ((v >> 8u16) & 0xFFu16).to_u8()
 }
 
-fn read_u32_le(bytes: [u8], off: u64) -> u32 {
+pub fn read_u32_le(bytes: [u8], off: u64) -> u32 {
     bytes[off].to_u32()
         | (bytes[off + 1u64].to_u32() << 8u32)
         | (bytes[off + 2u64].to_u32() << 16u32)
         | (bytes[off + 3u64].to_u32() << 24u32)
 }
 
-fn write_u32_le(mut bytes: Vec<u8>, off: u64, v: u32) {
+pub fn write_u32_le(mut bytes: Vec<u8>, off: u64, v: u32) {
     bytes[off] = (v & 0xFFu32).to_u8()
     bytes[off + 1u64] = ((v >> 8u32) & 0xFFu32).to_u8()
     bytes[off + 2u64] = ((v >> 16u32) & 0xFFu32).to_u8()
@@ -93,12 +155,29 @@ fn write_u32_le(mut bytes: Vec<u8>, off: u64, v: u32) {
 }
 
 @overflow(wrap)
-fn read_i32_le(bytes: [u8], off: u64) -> i32 {
+pub fn read_i32_le(bytes: [u8], off: u64) -> i32 {
     read_u32_le(bytes, off).to_i32()
 }
 
 pub fn init_dpi() needs { Win32 } {
     let _ = Win32.set_dpi_awareness(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)
+}
+
+pub fn detach_console() needs { Win32 } {
+    let _ = Win32.free_console()
+}
+
+pub fn sleep_ms(ms: u32) needs { Win32 } {
+    Win32.sleep_ms(ms)
+}
+
+pub fn disable_dwm_transitions(hwnd: u64) needs { Win32 } {
+    let val: Vec<u8> = [1u8, 0u8, 0u8, 0u8]
+    let _ = Win32.dwm_set_attr(hwnd, DWMWA_TRANSITIONS_FORCEDISABLED, val.view_of(), 4u32)
+}
+
+pub fn dwm_flush() needs { Win32 } {
+    let _ = Win32.dwm_flush()
 }
 
 pub fn virtual_screen() -> biopsy.core.geometry.PixelRect needs { Win32 } {
@@ -121,8 +200,7 @@ pub fn list_monitors() -> Vec<MonitorInfo> needs { Win32 } {
             i += 1u64
         }
         write_u32_le(mut dev, 0u64, DISPLAY_DEVICEA_SIZE.to_u32())
-        let ok = Win32.enum_display_devices_a(.None, dev_idx, mut dev.slice_mut(0u64, DISPLAY_DEVICEA_SIZE), 0u32)
-        if ok == 0i32 {
+        if Win32.enum_display_devices_a(.None, dev_idx, mut dev.slice_mut(0u64, DISPLAY_DEVICEA_SIZE), 0u32) == 0i32 {
             break
         }
         let state_flags = read_u32_le(dev.view_of(), 164u64)
@@ -134,18 +212,16 @@ pub fn list_monitors() -> Vec<MonitorInfo> needs { Win32 } {
             }
             write_u16_le(mut dm, 36u64, DEVMODEA_SIZE.to_u16())
             let name_slice = dev.view_of()[4u64..36u64]
-            let got = Win32.enum_display_settings_a(name_slice, ENUM_CURRENT_SETTINGS, mut dm.slice_mut(0u64, DEVMODEA_SIZE))
-            if got != 0i32 {
+            if Win32.enum_display_settings_a(name_slice, ENUM_CURRENT_SETTINGS, mut dm.slice_mut(0u64, DEVMODEA_SIZE)) != 0i32 {
                 let x = read_i32_le(dm.view_of(), 44u64)
                 let y = read_i32_le(dm.view_of(), 48u64)
                 let w = read_u32_le(dm.view_of(), 108u64).to_i32()
                 let h = read_u32_le(dm.view_of(), 112u64).to_i32()
                 if w > 0i32 && h > 0i32 {
-                    let is_primary = (state_flags & DISPLAY_DEVICE_PRIMARY_DEVICE) != 0u32
                     monitors.push(MonitorInfo {
                         index: monitors.len().to_u32()
                         rect: biopsy.core.geometry.PixelRect { left: x, top: y, width: w, height: h }
-                        primary: is_primary
+                        primary: (state_flags & DISPLAY_DEVICE_PRIMARY_DEVICE) != 0u32
                     })
                 }
             }
@@ -164,7 +240,48 @@ pub fn list_monitors() -> Vec<MonitorInfo> needs { Win32 } {
     monitors
 }
 
-/// Captures live desktop pixels inside `rect` as tightly packed top-down BGRA (alpha forced to `0xFF`).
+/// Enumerates pickable visible top-level windows in Z-order (topmost first) without callbacks.
+pub fn visible_window_rects(bounds: biopsy.core.geometry.PixelRect) -> Vec<biopsy.core.geometry.PixelRect> needs { Win32 } {
+    let rects: Vec<biopsy.core.geometry.PixelRect> = []
+    let self_pid = Win32.get_current_pid()
+    let cloak_buf = Vec.filled<u8>(4u64, 0u8)
+    let frame_buf = Vec.filled<u8>(16u64, 0u8)
+    let hwnd = Win32.get_top_window(0u64)
+    let guard: u32 = 0u32
+    while hwnd != 0u64 && guard < 1024u32 {
+        if Win32.is_window_visible(hwnd) != 0i32 && Win32.is_iconic(hwnd) == 0i32 {
+            let ex = Win32.get_window_long_w(hwnd, GWL_EXSTYLE).to_u32()
+            if (ex & WS_EX_TRANSPARENT) == 0u32 {
+                let pid: u32 = 0u32
+                let _ = Win32.get_window_thread_pid(hwnd, mut pid)
+                if pid != self_pid {
+                    write_u32_le(mut cloak_buf, 0u64, 0u32)
+                    let c_hr = Win32.dwm_get_attr(hwnd, DWMWA_CLOAKED, mut cloak_buf.slice_mut(0u64, 4u64), 4u32)
+                    if c_hr < 0i32 || read_u32_le(cloak_buf.view_of(), 0u64) == 0u32 {
+                        let f_hr = Win32.dwm_get_attr(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, mut frame_buf.slice_mut(0u64, 16u64), 16u32)
+                        if f_hr >= 0i32 {
+                            let l = read_i32_le(frame_buf.view_of(), 0u64)
+                            let t = read_i32_le(frame_buf.view_of(), 4u64)
+                            let r = read_i32_le(frame_buf.view_of(), 8u64)
+                            let b = read_i32_le(frame_buf.view_of(), 12u64)
+                            let rect = biopsy.core.geometry.rect_from_edges(l, t, r, b)
+                            if !biopsy.core.geometry.rect_is_empty(rect) {
+                                match biopsy.core.geometry.rect_intersect(rect, bounds) {
+                                    .Some(hit) => rects.push(hit)
+                                    .None => {}
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        hwnd = Win32.get_window(hwnd, GW_HWNDNEXT)
+        guard += 1u32
+    }
+    rects
+}
+
 pub fn capture_rect(rect: biopsy.core.geometry.PixelRect) -> Vec<u8> needs { Win32 } fails { std.sys.IoError } {
     if rect.width <= 0i32 || rect.height <= 0i32 {
         fail std.sys.IoError { kind: std.sys.IoKind.Invalid, path: "capture rectangle must have positive dimensions" }
@@ -190,18 +307,7 @@ pub fn capture_rect(rect: biopsy.core.geometry.PixelRect) -> Vec<u8> needs { Win
     let prev = Win32.select_object(mem_dc, bmp)
     defer { let _ = Win32.select_object(mem_dc, prev) }
 
-    let blt_ok = Win32.bit_blt(
-        mem_dc,
-        0i32,
-        0i32,
-        rect.width,
-        rect.height,
-        screen_dc,
-        rect.left,
-        rect.top,
-        SRCCOPY_CAPTUREBLT
-    )
-    if blt_ok == 0i32 {
+    if Win32.bit_blt(mem_dc, 0i32, 0i32, rect.width, rect.height, screen_dc, rect.left, rect.top, SRCCOPY_CAPTUREBLT) == 0i32 {
         fail std.sys.IoError { kind: std.sys.IoKind.Other { code: 4i32 }, path: "BitBlt failed" }
     }
 
@@ -220,19 +326,51 @@ pub fn capture_rect(rect: biopsy.core.geometry.PixelRect) -> Vec<u8> needs { Win
         bi_clr_used: 0u32
         bi_clr_important: 0u32
     }
-    let lines = Win32.get_di_bits(mem_dc, bmp, 0u32, rect.height.to_u32(), mut bgra.slice_mut(0u64, pixel_bytes), mut bmi, 0u32)
-    if lines == 0i32 {
+    if Win32.get_di_bits(mem_dc, bmp, 0u32, rect.height.to_u32(), mut bgra.slice_mut(0u64, pixel_bytes), mut bmi, 0u32) == 0i32 {
         fail std.sys.IoError { kind: std.sys.IoKind.Other { code: 5i32 }, path: "GetDIBits failed" }
     }
     biopsy.core.image_ops.force_opaque_bgra(mut bgra)
     bgra
 }
 
-/// Copies a `CF_DIB` byte buffer (40-byte `BITMAPINFOHEADER` + BGRA pixels) onto the Windows clipboard.
-pub fn copy_dib_to_clipboard(dib: [u8]) -> bool needs { Win32 } {
-    if dib.len() < 40u64 {
+fn place_clipboard_bytes(format: u32, data: [u8]) -> bool needs { Win32 } {
+    if data.len() == 0u64 {
         return false
     }
+    let hmem = Win32.global_alloc(GMEM_MOVEABLE, data.len())
+    if hmem == 0u64 {
+        return false
+    }
+    match Win32.global_lock(hmem) {
+        .None => {
+            let _ = Win32.global_free(hmem)
+            return false
+        }
+        .Some(ptr) => {
+            Win32.rtl_move_memory(ptr, data, data.len())
+            let _ = Win32.global_unlock(hmem)
+        }
+    }
+    if Win32.set_clipboard_data(format, hmem) == 0u64 {
+        let _ = Win32.global_free(hmem)
+        return false
+    }
+    true
+}
+
+pub fn copy_dib_to_clipboard(dib: [u8]) -> bool needs { Win32 } {
+    if dib.len() < 40u64 || Win32.open_clipboard(0u64) == 0i32 {
+        return false
+    }
+    defer { let _ = Win32.close_clipboard() }
+    if Win32.empty_clipboard() == 0i32 {
+        return false
+    }
+    place_clipboard_bytes(CF_DIB, dib)
+}
+
+/// Copies both `CF_DIB` and registered `"PNG"` formats so freeform transparency pastes cleanly.
+pub fn copy_image_to_clipboard(dib: [u8], png: [u8]) -> bool needs { Win32 } {
     if Win32.open_clipboard(0u64) == 0i32 {
         return false
     }
@@ -240,25 +378,120 @@ pub fn copy_dib_to_clipboard(dib: [u8]) -> bool needs { Win32 } {
     if Win32.empty_clipboard() == 0i32 {
         return false
     }
-    let hmem = Win32.global_alloc(GMEM_MOVEABLE, dib.len())
-    if hmem == 0u64 {
+    let ok_dib = if dib.len() >= 40u64 { place_clipboard_bytes(CF_DIB, dib) } else { false }
+    let png_fmt = Win32.register_clipboard_format_a(c"PNG")
+    let ok_png = if png_fmt != 0u32 && png.len() > 0u64 { place_clipboard_bytes(png_fmt, png) } else { false }
+    ok_dib || ok_png
+}
+
+pub fn copy_text_to_clipboard(text: str) -> bool needs { Win32 } {
+    if Win32.open_clipboard(0u64) == 0i32 {
         return false
     }
-    let locked = Win32.global_lock(hmem)
-    match locked {
-        .None => {
-            let _ = Win32.global_free(hmem)
-            return false
-        }
-        .Some(ptr) => {
-            Win32.rtl_move_memory(ptr, dib, dib.len())
-            let _ = Win32.global_unlock(hmem)
-        }
-    }
-    let placed = Win32.set_clipboard_data(CF_DIB, hmem)
-    if placed == 0u64 {
-        let _ = Win32.global_free(hmem)
+    defer { let _ = Win32.close_clipboard() }
+    if Win32.empty_clipboard() == 0i32 {
         return false
     }
-    true
+    let wide = utf16_nul(text)
+    let raw = Vec.with_capacity(wide.len() * 2u64)
+    let i: u64 = 0u64
+    while i < wide.len() {
+        let u = wide[i]
+        raw.push((u & 0xFFu16).to_u8())
+        raw.push(((u >> 8u16) & 0xFFu16).to_u8())
+        i += 1u64
+    }
+    place_clipboard_bytes(CF_UNICODETEXT, raw.view_of())
+}
+
+fn read_personalize_light(value_name: str) -> bool needs { Win32 } {
+    let subkey = utf16_nul("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize")
+    let name = utf16_nul(value_name)
+    let data = Vec.filled<u8>(4u64, 0u8)
+    let typ: u32 = 0u32
+    let sz: u32 = 4u32
+    let status = Win32.reg_get_value_w(
+        HKEY_CURRENT_USER,
+        subkey.view_of(),
+        name.view_of(),
+        RRF_RT_REG_DWORD,
+        mut typ,
+        mut data.slice_mut(0u64, 4u64),
+        mut sz
+    )
+    status == 0i32 && read_u32_le(data.view_of(), 0u64) == 1u32
+}
+
+pub fn system_theme_mode() -> biopsy.core.palette.ThemeMode needs { Win32 } {
+    if read_personalize_light("AppsUseLightTheme") {
+        biopsy.core.palette.ThemeMode.Light
+    } else {
+        biopsy.core.palette.ThemeMode.Dark
+    }
+}
+
+pub fn taskbar_is_light() -> bool needs { Win32 } {
+    read_personalize_light("SystemUsesLightTheme")
+}
+
+pub fn play_shutter_async(wav: [u8]) needs { Win32 } {
+    let _ = Win32.play_sound_w(wav, 0u64, SND_MEMORY | SND_ASYNC | SND_NODEFAULT)
+}
+
+pub fn env_var(name: std.ffi.CStr) -> str needs { Win32 } {
+    let buf = Vec.filled<u8>(1024u64, 0u8)
+    let got = Win32.get_env_a(name, mut buf.slice_mut(0u64, 1024u64), 1024u32)
+    if got == 0u32 || got >= 1024u32 {
+        return ""
+    }
+    let slice = buf.view_of()[0u64..got.to_u64()]
+    let copy = Vec.filled<u8>(slice.len(), 0u8)
+    std.Vec.copy_from_slice(mut copy, 0u64, slice, 0u64, slice.len())
+    std.text.from_utf8(copy) ?? ""
+}
+
+fn pad2(v: u16) -> str {
+    if v < 10u16 { "0$v" } else { "$v" }
+}
+
+pub fn timestamp_stem(prefix: str) -> str needs { Win32 } {
+    let st = Vec.filled<u8>(16u64, 0u8)
+    Win32.get_local_time(mut st.slice_mut(0u64, 16u64))
+    let year = read_u16_le(st.view_of(), 0u64)
+    let month = read_u16_le(st.view_of(), 2u64)
+    let day = read_u16_le(st.view_of(), 6u64)
+    let hour = read_u16_le(st.view_of(), 8u64)
+    let min = read_u16_le(st.view_of(), 10u64)
+    let sec = read_u16_le(st.view_of(), 12u64)
+    "$prefix $year-${pad2(month)}-${pad2(day)} ${pad2(hour)}${pad2(min)}${pad2(sec)}"
+}
+
+pub fn screenshots_dir() -> str needs { Win32 } {
+    let home = env_var(c"USERPROFILE")
+    if std.text.len(home) > 0u64 { "$home\\Pictures\\Screenshots" } else { "." }
+}
+
+pub fn exe_dir() -> str needs { Win32 } {
+    let buf = Vec.filled<u16>(512u64, 0u16)
+    let got = Win32.get_module_filename_w(0u64, mut buf.slice_mut(0u64, 512u64), 512u32)
+    if got == 0u32 {
+        return "."
+    }
+    let out = std.text.with_capacity(got.to_u64())
+    let last_sep: u64 = 0u64
+    let i: u64 = 0u64
+    while i < got.to_u64() {
+        let ch = buf[i]
+        if ch < 128u16 {
+            let b = ch.to_u8()
+            if b == 92u8 || b == 47u8 {
+                last_sep = i
+            }
+            std.text.push_byte(mut out, b)
+        } else {
+            std.text.push_byte(mut out, 63u8)
+        }
+        i += 1u64
+    }
+    if last_sep > 0u64 { out[0u64..last_sep].clone() } else { "." }
 }

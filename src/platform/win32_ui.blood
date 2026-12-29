@@ -1,0 +1,338 @@
+namespace biopsy.platform.win32_ui
+
+/// Shared flat `@repr(C)` slot attached to every biopsy Win32 window via `GWLP_USERDATA`.
+/// Keeps the single Blood `@c_fn("biopsy_wndproc")` callback free of heap allocations or Blood types.
+@repr(C)
+@derive(Copy)
+pub struct WindowSlot {
+    pub mem_dc: u64
+    pub width: i32
+    pub height: i32
+    pub cursor_kind: i32
+    pub ipc_len: u32
+    pub close_requested: i32
+    pub ipc_buf: [u8; 512]
+}
+
+pub fn empty_slot() -> WindowSlot {
+    WindowSlot {
+        mem_dc: 0u64
+        width: 0i32
+        height: 0i32
+        cursor_kind: 0i32
+        ipc_len: 0u32
+        close_requested: 0i32
+        ipc_buf: [0u8; 512]
+    }
+}
+
+extern service WinUi {
+    fn wndproc_addr() -> u64 = "biopsy_wndproc_addr"
+    fn keyhook_addr() -> u64 = "biopsy_keyhook_addr"
+    fn get_module_handle_w(name: u64) -> u64 = "GetModuleHandleW"
+    fn register_class_ex_w(@ptr wc: [u8]) -> u16 = "RegisterClassExW"
+    fn create_window_ex_w(
+        ex_style: u32,
+        @ptr class_name: [u16],
+        @ptr title: [u16],
+        style: u32,
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        parent: u64,
+        menu: u64,
+        hinst: u64,
+        param: u64
+    ) -> u64 = "CreateWindowExW"
+    fn destroy_window(hwnd: u64) -> i32 = "DestroyWindow"
+    fn def_window_proc_w(hwnd: u64, msg: u32, wp: u64, lp: i64) -> i64 = "DefWindowProcW"
+    fn get_window_long_ptr_w(hwnd: u64, idx: i32) -> i64 = "GetWindowLongPtrW"
+    fn set_window_long_ptr_w(hwnd: u64, idx: i32, val: i64) -> i64 = "SetWindowLongPtrW"
+    fn show_window(hwnd: u64, cmd: i32) -> i32 = "ShowWindow"
+    fn set_window_pos(hwnd: u64, after: u64, x: i32, y: i32, w: i32, h: i32, flags: u32) -> i32 = "SetWindowPos"
+    fn set_foreground_window(hwnd: u64) -> i32 = "SetForegroundWindow"
+    fn set_focus(hwnd: u64) -> u64 = "SetFocus"
+    fn invalidate_rect(hwnd: u64, rect: u64, erase: i32) -> i32 = "InvalidateRect"
+    fn update_window(hwnd: u64) -> i32 = "UpdateWindow"
+    fn begin_paint(hwnd: u64, @ptr mut ps: [u8]) -> u64 = "BeginPaint"
+    fn end_paint(hwnd: u64, @ptr ps: [u8]) -> i32 = "EndPaint"
+    fn get_message_w(@ptr mut msg: [u8], hwnd: u64, min_f: u32, max_f: u32) -> i32 = "GetMessageW"
+    fn peek_message_w(@ptr mut msg: [u8], hwnd: u64, min_f: u32, max_f: u32, remove: u32) -> i32 = "PeekMessageW"
+    fn translate_message(@ptr msg: [u8]) -> i32 = "TranslateMessage"
+    fn dispatch_message_w(@ptr msg: [u8]) -> i64 = "DispatchMessageW"
+    fn post_message_w(hwnd: u64, msg: u32, wp: u64, lp: i64) -> i32 = "PostMessageW"
+    fn send_message_w(hwnd: u64, msg: u32, wp: u64, lp: i64) -> i64 = "SendMessageW"
+    fn post_quit_message(code: i32) = "PostQuitMessage"
+    fn set_capture(hwnd: u64) -> u64 = "SetCapture"
+    fn release_capture() -> i32 = "ReleaseCapture"
+    fn set_timer(hwnd: u64, id: u64, ms: u32, proc_ptr: u64) -> u64 = "SetTimer"
+    fn kill_timer(hwnd: u64, id: u64) -> i32 = "KillTimer"
+    fn get_cursor_pos(@ptr mut pt: [u8]) -> i32 = "GetCursorPos"
+    fn set_cursor_pos(x: i32, y: i32) -> i32 = "SetCursorPos"
+    fn load_cursor_w(hinst: u64, name: u64) -> u64 = "LoadCursorW"
+    fn set_cursor(hcur: u64) -> u64 = "SetCursor"
+    fn load_image_w(hinst: u64, @ptr name: [u16], typ: u32, cx: i32, cy: i32, load: u32) -> u64 = "LoadImageW"
+    fn get_key_state(vk: i32) -> i16 = "GetKeyState"
+    fn find_window_w(@ptr cls: [u16], title: u64) -> u64 = "FindWindowW"
+    fn get_foreground_window() -> u64 = "GetForegroundWindow"
+    fn get_window_rect(hwnd: u64, @ptr mut rect: [u8]) -> i32 = "GetWindowRect"
+    fn set_layered_attr(hwnd: u64, key: u32, alpha: u8, flags: u32) -> i32 = "SetLayeredWindowAttributes"
+    fn set_windows_hook_ex_w(id: i32, proc_ptr: u64, hmod: u64, tid: u32) -> u64 = "SetWindowsHookExW"
+    fn unhook_windows_hook_ex(hook: u64) -> i32 = "UnhookWindowsHookEx"
+    fn call_next_hook_ex(hook: u64, code: i32, wp: u64, lp: i64) -> i64 = "CallNextHookEx"
+    fn shell_notify_icon_w(msg: u32, @ptr data: [u8]) -> i32 = "Shell_NotifyIconW"
+    fn shell_execute_w(hwnd: u64, @ptr op: [u16], @ptr file: [u16], params: u64, dir: u64, show: i32) -> u64 = "ShellExecuteW"
+    fn create_popup_menu() -> u64 = "CreatePopupMenu"
+    fn append_menu_w(menu: u64, flags: u32, id: u64, @ptr text: [u16]) -> i32 = "AppendMenuW"
+    fn track_popup_menu(menu: u64, flags: u32, x: i32, y: i32, res: i32, hwnd: u64, rect: u64) -> i32 = "TrackPopupMenu"
+    fn destroy_menu(menu: u64) -> i32 = "DestroyMenu"
+    fn bit_blt(dst: u64, xd: i32, yd: i32, w: i32, h: i32, src: u64, xs: i32, ys: i32, rop: u32) -> i32 = "BitBlt"
+    fn get_dc(hwnd: u64) -> u64 = "GetDC"
+    fn release_dc(hwnd: u64, hdc: u64) -> i32 = "ReleaseDC"
+    fn get_dpi_for_monitor(hmon: u64, typ: u32, mut dx: u32, mut dy: u32) -> i32 = "GetDpiForMonitor"
+    fn send_input(count: u32, @ptr inputs: [u8], size: i32) -> u32 = "SendInput"
+    fn global_alloc(flags: u32, bytes: u64) -> u64 = "GlobalAlloc"
+    fn global_free(hmem: u64) -> u64 = "GlobalFree"
+    fn rtl_move_memory(dst: std.ffi.MutPtr<u8>, @ptr src: [u8], len: u64) = "RtlMoveMemory"
+}
+
+pub const WM_CLOSE: u32 = 0x0010u32
+pub const WM_ERASEBKGND: u32 = 0x0014u32
+pub const WM_PAINT: u32 = 0x000Fu32
+pub const WM_SETCURSOR: u32 = 0x0020u32
+pub const WM_COPYDATA: u32 = 0x004Au32
+pub const WM_KEYDOWN: u32 = 0x0100u32
+pub const WM_KEYUP: u32 = 0x0101u32
+pub const WM_TIMER: u32 = 0x0113u32
+pub const WM_COMMAND: u32 = 0x0111u32
+pub const WM_MOUSEMOVE: u32 = 0x0200u32
+pub const WM_LBUTTONDOWN: u32 = 0x0201u32
+pub const WM_LBUTTONUP: u32 = 0x0202u32
+pub const WM_LBUTTONDBLCLK: u32 = 0x0203u32
+pub const WM_RBUTTONUP: u32 = 0x0205u32
+pub const WM_MOUSEWHEEL: u32 = 0x020Au32
+pub const WM_APP_TRAY: u32 = 0x8001u32
+pub const WM_APP_IPC: u32 = 0x8002u32
+pub const WM_APP_HOTKEY: u32 = 0x8003u32
+pub const WM_APP_CLOSE: u32 = 0x8004u32
+pub const GWLP_USERDATA: i32 = -21i32
+pub const SRCCOPY: u32 = 0x00CC0020u32
+pub const WS_POPUP: u32 = 0x80000000u32
+pub const WS_EX_TOPMOST: u32 = 0x00000008u32
+pub const WS_EX_TOOLWINDOW: u32 = 0x00000080u32
+pub const WS_EX_LAYERED: u32 = 0x00080000u32
+pub const WS_EX_NOACTIVATE: u32 = 0x08000000u32
+pub const SW_HIDE: i32 = 0i32
+pub const SW_SHOW: i32 = 5i32
+pub const SW_SHOWNOACTIVATE: i32 = 4i32
+pub const SW_SHOWNORMAL: i32 = 1i32
+pub const HWND_TOPMOST: u64 = 0xFFFFFFFFFFFFFFFFu64
+pub const SWP_NOSIZE: u32 = 0x0001u32
+pub const SWP_NOMOVE: u32 = 0x0002u32
+pub const SWP_NOACTIVATE: u32 = 0x0010u32
+pub const SWP_SHOWWINDOW: u32 = 0x0040u32
+pub const CS_HREDRAW: u32 = 0x0002u32
+pub const CS_VREDRAW: u32 = 0x0001u32
+pub const CS_DBLCLKS: u32 = 0x0008u32
+pub const IDC_ARROW: u64 = 32512u64
+pub const IDC_CROSS: u64 = 32515u64
+pub const IDC_HAND: u64 = 32649u64
+pub const VK_ESCAPE: u32 = 0x1Bu32
+pub const VK_RETURN: u32 = 0x0Du32
+pub const VK_TAB: u32 = 0x09u32
+pub const VK_SHIFT: i32 = 0x10i32
+pub const VK_CONTROL: i32 = 0x11i32
+pub const VK_MENU: i32 = 0x12i32
+pub const VK_SPACE: i32 = 0x20i32
+pub const VK_LEFT: u32 = 0x25u32
+pub const VK_UP: u32 = 0x26u32
+pub const VK_RIGHT: u32 = 0x27u32
+pub const VK_DOWN: u32 = 0x28u32
+pub const VK_SNAPSHOT: u32 = 0x2Cu32
+pub const VK_LWIN: i32 = 0x5Bi32
+pub const VK_RWIN: i32 = 0x5Ci32
+pub const LWA_ALPHA: u32 = 0x02u32
+pub const WH_KEYBOARD_LL: i32 = 13i32
+pub const PM_REMOVE: u32 = 1u32
+
+fn write_u64_le(mut b: Vec<u8>, off: u64, v: u64) {
+    biopsy.platform.win32.write_u32_le(mut b, off, (v & 0xFFFFFFFFu64).to_u32())
+    biopsy.platform.win32.write_u32_le(mut b, off + 4u64, (v >> 32u64).to_u32())
+}
+
+/// Shared Win32 window procedure for every `biopsy` window.
+/// Paints from `slot.mem_dc`, handles cursor shape, copies `WM_COPYDATA` IPC bytes, and delegates events.
+@c_fn("biopsy_wndproc")
+pub fn biopsy_wndproc(hwnd: u64, msg: u32, wp: u64, lp: i64) -> i64 {
+    provide { WinUi, std.Unsafe } {
+        let slot_addr = WinUi.get_window_long_ptr_w(hwnd, GWLP_USERDATA).to_u64()
+        if msg == WM_ERASEBKGND {
+            return 1i64
+        }
+        if msg == WM_SETCURSOR && slot_addr != 0u64 {
+            let slot = std.ffi.Ptr.read<WindowSlot>(std.ffi.Ptr.from_raw<WindowSlot>(slot_addr))
+            let cid = if slot.cursor_kind == 1i32 { IDC_CROSS } else if slot.cursor_kind == 2i32 { IDC_HAND } else { IDC_ARROW }
+            let cur = WinUi.load_cursor_w(0u64, cid)
+            if cur != 0u64 {
+                let _ = WinUi.set_cursor(cur)
+            }
+            return 1i64
+        }
+        if msg == WM_PAINT && slot_addr != 0u64 {
+            let slot = std.ffi.Ptr.read<WindowSlot>(std.ffi.Ptr.from_raw<WindowSlot>(slot_addr))
+            let ps = [0u8; 72]
+            let hdc = WinUi.begin_paint(hwnd, mut ps)
+            if hdc != 0u64 && slot.mem_dc != 0u64 && slot.width > 0i32 && slot.height > 0i32 {
+                let _ = WinUi.bit_blt(hdc, 0i32, 0i32, slot.width, slot.height, slot.mem_dc, 0i32, 0i32, SRCCOPY)
+            }
+            let _ = WinUi.end_paint(hwnd, ps)
+            return 0i64
+        }
+        if msg == WM_COPYDATA && slot_addr != 0u64 && lp != 0i64 {
+            let cds = lp.to_u64()
+            let cb_data = std.ffi.Ptr.read<u32>(std.ffi.Ptr.from_raw<u32>(cds + 8u64))
+            let lp_data = std.ffi.Ptr.read<u64>(std.ffi.Ptr.from_raw<u64>(cds + 16u64))
+            let slot_ptr = std.ffi.MutPtr.from_raw<WindowSlot>(slot_addr)
+            let slot = std.ffi.MutPtr.read<WindowSlot>(slot_ptr)
+            let copy_len = if cb_data > 512u32 { 512u32 } else { cb_data }
+            let i: u32 = 0u32
+            if lp_data != 0u64 {
+                let src = std.ffi.Ptr.from_raw<u8>(lp_data)
+                while i < copy_len {
+                    slot.ipc_buf[i.to_u64()] = std.ffi.Ptr.read_at<u8>(src, i.to_u64())
+                    i += 1u32
+                }
+            }
+            slot.ipc_len = copy_len
+            std.ffi.MutPtr.write<WindowSlot>(slot_ptr, slot)
+            let _ = WinUi.post_message_w(hwnd, WM_APP_IPC, 0u64, 0i64)
+            return 1i64
+        }
+        if msg == WM_CLOSE && slot_addr != 0u64 {
+            let slot_ptr = std.ffi.MutPtr.from_raw<WindowSlot>(slot_addr)
+            let slot = std.ffi.MutPtr.read<WindowSlot>(slot_ptr)
+            slot.close_requested = 1i32
+            std.ffi.MutPtr.write<WindowSlot>(slot_ptr, slot)
+            let _ = WinUi.post_message_w(hwnd, WM_APP_CLOSE, 0u64, 0i64)
+            return 0i64
+        }
+        WinUi.def_window_proc_w(hwnd, msg, wp, lp)
+    }
+}
+
+/// Low-level keyboard hook forwarding `PrtSc`, `Shift+PrtSc`, `Win+Shift+S`, and `Win+Shift+R`
+/// to `biopsy.daemon`. Fast-exits in nanoseconds for every unrelated key.
+@c_fn("biopsy_keyhook")
+pub fn biopsy_keyhook(code: i32, wp: u64, lp: i64) -> i64 {
+    provide { WinUi, std.Unsafe } {
+        if code >= 0i32 && (wp == 0x0100u64 || wp == 0x0104u64) && lp != 0i64 {
+            let vk = std.ffi.Ptr.read<u32>(std.ffi.Ptr.from_raw<u32>(lp.to_u64()))
+            let action: u64 = 0u64
+            if vk == VK_SNAPSHOT {
+                let win_down = WinUi.get_key_state(VK_LWIN) < 0i16 || WinUi.get_key_state(VK_RWIN) < 0i16
+                let alt_down = WinUi.get_key_state(VK_MENU) < 0i16
+                if !win_down && !alt_down {
+                    let shift_down = WinUi.get_key_state(VK_SHIFT) < 0i16
+                    action = if shift_down { 2u64 } else { 1u64 }
+                }
+            } else if vk == 83u32 || vk == 82u32 {
+                let win_down = WinUi.get_key_state(VK_LWIN) < 0i16 || WinUi.get_key_state(VK_RWIN) < 0i16
+                let shift_down = WinUi.get_key_state(VK_SHIFT) < 0i16
+                if win_down && shift_down {
+                    action = if vk == 83u32 { 1u64 } else { 3u64 }
+                }
+            }
+            if action != 0u64 {
+                let cls: [u16; 14] = [98u16, 105u16, 111u16, 112u16, 115u16, 121u16, 46u16, 100u16, 97u16, 101u16, 109u16, 111u16, 110u16, 0u16]
+                let daemon = WinUi.find_window_w(cls, 0u64)
+                if daemon != 0u64 {
+                    let _ = WinUi.post_message_w(daemon, WM_APP_HOTKEY, action, 0i64)
+                    return 1i64
+                }
+            }
+        }
+        WinUi.call_next_hook_ex(0u64, code, wp, lp)
+    }
+}
+
+pub fn alloc_copy_bytes(data: [u8]) -> u64 needs { WinUi, std.Unsafe } {
+    let mem = WinUi.global_alloc(0x0040u32, std.num.max(data.len(), 1u64))
+    if mem != 0u64 && data.len() > 0u64 {
+        WinUi.rtl_move_memory(std.ffi.MutPtr.from_raw<u8>(mem), data, data.len())
+    }
+    mem
+}
+
+pub fn alloc_copy_utf16(s: str) -> u64 needs { WinUi, std.Unsafe } {
+    let wide = biopsy.platform.win32.utf16_nul(s)
+    let raw = Vec.with_capacity(wide.len() * 2u64)
+    let i: u64 = 0u64
+    while i < wide.len() {
+        let u = wide[i]
+        raw.push((u & 0xFFu16).to_u8())
+        raw.push(((u >> 8u16) & 0xFFu16).to_u8())
+        i += 1u64
+    }
+    alloc_copy_bytes(raw.view_of())
+}
+
+pub fn free_mem(mem: u64) needs { WinUi } {
+    if mem != 0u64 {
+        let _ = WinUi.global_free(mem)
+    }
+}
+
+pub fn register_class(class_name: str, style: u32) needs { WinUi, std.Unsafe } {
+    let name_addr = alloc_copy_utf16(class_name)
+    let hinst = WinUi.get_module_handle_w(0u64)
+    let proc_addr = WinUi.wndproc_addr()
+    let cur = WinUi.load_cursor_w(0u64, IDC_ARROW)
+    let wc = Vec.filled<u8>(80u64, 0u8)
+    biopsy.platform.win32.write_u32_le(mut wc, 0u64, 80u32)
+    biopsy.platform.win32.write_u32_le(mut wc, 4u64, style)
+    write_u64_le(mut wc, 8u64, proc_addr)
+    write_u64_le(mut wc, 24u64, hinst)
+    write_u64_le(mut wc, 40u64, cur)
+    write_u64_le(mut wc, 64u64, name_addr)
+    let _ = WinUi.register_class_ex_w(wc.view_of())
+}
+
+pub fn blit_to_window(hwnd: u64, mem_dc: u64, width: i32, height: i32) needs { WinUi } {
+    let hdc = WinUi.get_dc(hwnd)
+    if hdc != 0u64 && mem_dc != 0u64 {
+        let _ = WinUi.bit_blt(hdc, 0i32, 0i32, width, height, mem_dc, 0i32, 0i32, SRCCOPY)
+        let _ = WinUi.release_dc(hwnd, hdc)
+    }
+}
+
+pub fn cursor_pos() -> (i32, i32) needs { WinUi } {
+    let pt = Vec.filled<u8>(8u64, 0u8)
+    let _ = WinUi.get_cursor_pos(mut pt.slice_mut(0u64, 8u64))
+    (biopsy.platform.win32.read_i32_le(pt.view_of(), 0u64), biopsy.platform.win32.read_i32_le(pt.view_of(), 4u64))
+}
+
+pub fn send_ipc(class_name: str, command: str) -> bool needs { WinUi, std.Unsafe } {
+    let cls_w = biopsy.platform.win32.utf16_nul(class_name)
+    let target = WinUi.find_window_w(cls_w.view_of(), 0u64)
+    if target == 0u64 {
+        return false
+    }
+    let bytes = std.bytes.of_str(command)
+    let data_addr = alloc_copy_bytes(bytes.view_of())
+    defer { free_mem(data_addr) }
+    let cds = Vec.filled<u8>(24u64, 0u8)
+    write_u64_le(mut cds, 0u64, 1u64)
+    biopsy.platform.win32.write_u32_le(mut cds, 8u64, bytes.len().to_u32())
+    write_u64_le(mut cds, 16u64, data_addr)
+    let cds_addr = alloc_copy_bytes(cds.view_of())
+    defer { free_mem(cds_addr) }
+    let _ = WinUi.send_message_w(target, WM_COPYDATA, 0u64, cds_addr.to_i64())
+    true
+}
+
+pub fn open_with_shell(path: str) needs { WinUi } {
+    let op = biopsy.platform.win32.utf16_nul("open")
+    let file = biopsy.platform.win32.utf16_nul(path)
+    let _ = WinUi.shell_execute_w(0u64, op.view_of(), file.view_of(), 0u64, 0u64, SW_SHOWNORMAL)
+}

@@ -1,0 +1,77 @@
+namespace biopsy.core.sound
+
+fn push_u16_le(mut out: Vec<u8>, v: u16) {
+    out.push((v & 0xFFu16).to_u8())
+    out.push(((v >> 8u16) & 0xFFu16).to_u8())
+}
+
+fn push_u32_le(mut out: Vec<u8>, v: u32) {
+    out.push((v & 0xFFu32).to_u8())
+    out.push(((v >> 8u32) & 0xFFu32).to_u8())
+    out.push(((v >> 16u32) & 0xFFu32).to_u8())
+    out.push(((v >> 24u32) & 0xFFu32).to_u8())
+}
+
+@overflow(wrap)
+fn hash_step(state: u32) -> u32 {
+    state * 1664525u32 + 1013904223u32
+}
+
+/// Synthesizes a crisp mechanical camera shutter click as a 16-bit mono PCM WAV (22050 Hz, 65 ms).
+pub fn shutter_wav() -> Vec<u8> {
+    let sample_rate: u32 = 22050u32
+    let samples: u32 = 1433u32
+    let data_bytes: u32 = samples * 2u32
+    let out = Vec.with_capacity((44u32 + data_bytes).to_u64())
+
+    // RIFF header
+    out.push(82u8)
+    out.push(73u8)
+    out.push(70u8)
+    out.push(70u8)
+    push_u32_le(mut out, 36u32 + data_bytes)
+    out.push(87u8)
+    out.push(65u8)
+    out.push(86u8)
+    out.push(69u8)
+    // fmt chunk
+    out.push(102u8)
+    out.push(109u8)
+    out.push(116u8)
+    out.push(32u8)
+    push_u32_le(mut out, 16u32)
+    push_u16_le(mut out, 1u16)
+    push_u16_le(mut out, 1u16)
+    push_u32_le(mut out, sample_rate)
+    push_u32_le(mut out, sample_rate * 2u32)
+    push_u16_le(mut out, 2u16)
+    push_u16_le(mut out, 16u16)
+    // data chunk
+    out.push(100u8)
+    out.push(97u8)
+    out.push(116u8)
+    out.push(97u8)
+    push_u32_le(mut out, data_bytes)
+
+    let rng: u32 = 0x51A7u32
+    let i: u32 = 0u32
+    while i < samples {
+        rng = hash_step(rng)
+        let noise = ((rng >> 16u32).to_i32() - 32768i32).to_f32() / 32768.0f32
+        let t = i.to_f32() / sample_rate.to_f32()
+        // Two tight mechanical transients: mirror slap (0 ms) + curtain close (24 ms).
+        let env1 = if t < 0.018f32 { (1.0f32 - t / 0.018f32) * (1.0f32 - t / 0.018f32) } else { 0.0f32 }
+        let t2 = t - 0.024f32
+        let env2 = if t2 >= 0.0f32 && t2 < 0.026f32 {
+            let k = 1.0f32 - t2 / 0.026f32
+            k * k * 0.72f32
+        } else {
+            0.0f32
+        }
+        let s = noise * (env1 + env2) * 0.55f32
+        let clamped = std.num.clamp(s * 32767.0f32, -32767.0f32, 32767.0f32).to_i32()
+        push_u16_le(mut out, clamped.to_u16())
+        i += 1u32
+    }
+    out
+}

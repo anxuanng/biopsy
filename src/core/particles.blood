@@ -1,0 +1,115 @@
+namespace biopsy.core.particles
+
+@derive(Copy)
+pub struct Particle {
+    pub x: f32
+    pub y: f32
+    pub vx: f32
+    pub vy: f32
+    pub size: f32
+    pub life: f32
+    pub max_life: f32
+    pub r: u8
+    pub g: u8
+    pub b: u8
+}
+
+pub struct ParticleSystem {
+    pub items: Vec<Particle>
+    pub seed: u32
+}
+
+pub fn new_system(seed: u32) -> ParticleSystem {
+    ParticleSystem { items: Vec.with_capacity(96u64), seed: if seed == 0u32 { 0x5EEDu32 } else { seed } }
+}
+
+@overflow(wrap)
+fn next_u32(mut sys: ParticleSystem) -> u32 {
+    let x = sys.seed
+    x = x ^ (x << 13u32)
+    x = x ^ (x >> 17u32)
+    x = x ^ (x << 5u32)
+    sys.seed = x
+    x
+}
+
+fn next_f32(mut sys: ParticleSystem) -> f32 {
+    (next_u32(mut sys) & 0xFFFFu32).to_f32() / 65535.0f32
+}
+
+pub fn is_empty(sys: ParticleSystem) -> bool {
+    sys.items.len() == 0u64
+}
+
+pub fn trail(mut sys: ParticleSystem, x: f32, y: f32, r: u8, g: u8, b: u8) {
+    let i: u32 = 0u32
+    while i < 3u32 {
+        if sys.items.len() >= 180u64 {
+            return
+        }
+        let vx = (next_f32(mut sys) - 0.5f32) * 180.0f32
+        let vy = -60.0f32 - next_f32(mut sys) * 140.0f32
+        let life = 0.28f32 + next_f32(mut sys) * 0.22f32
+        let size = 2.0f32 + next_f32(mut sys) * 3.0f32
+        sys.items.push(Particle { x: x, y: y, vx: vx, vy: vy, size: size, life: life, max_life: life, r: r, g: g, b: b })
+        i += 1u32
+    }
+}
+
+pub fn burst(mut sys: ParticleSystem, x: f32, y: f32, r: u8, g: u8, b: u8, count: u32) {
+    let i: u32 = 0u32
+    while i < count {
+        if sys.items.len() >= 240u64 {
+            return
+        }
+        let vx = (next_f32(mut sys) - 0.5f32) * 360.0f32
+        let vy = -90.0f32 - next_f32(mut sys) * 260.0f32
+        let life = 0.22f32 + next_f32(mut sys) * 0.26f32
+        let size = 2.0f32 + next_f32(mut sys) * 4.0f32
+        sys.items.push(Particle { x: x, y: y, vx: vx, vy: vy, size: size, life: life, max_life: life, r: r, g: g, b: b })
+        i += 1u32
+    }
+}
+
+pub fn advance(mut sys: ParticleSystem, dt: f32) {
+    let keep: Vec<Particle> = Vec.with_capacity(sys.items.len())
+    let i: u64 = 0u64
+    let n = sys.items.len()
+    while i < n {
+        let p = sys.items[i]
+        let new_life = p.life - dt
+        if new_life > 0.0f32 {
+            let vy = p.vy + 680.0f32 * dt
+            keep.push(Particle {
+                x: p.x + p.vx * dt
+                y: p.y + vy * dt
+                vx: p.vx * 0.98f32
+                vy: vy
+                size: p.size
+                life: new_life
+                max_life: p.max_life
+                r: p.r
+                g: p.g
+                b: p.b
+            })
+        }
+        i += 1u64
+    }
+    sys.items = move keep
+}
+
+pub fn hurry(mut sys: ParticleSystem, target_max: f32) {
+    let i: u64 = 0u64
+    let n = sys.items.len()
+    while i < n {
+        let p = sys.items[i]
+        if p.life > target_max {
+            sys.items[i] = Particle {
+                x: p.x, y: p.y, vx: p.vx, vy: p.vy, size: p.size,
+                life: target_max, max_life: std.num.min(p.max_life, target_max),
+                r: p.r, g: p.g, b: p.b
+            }
+        }
+        i += 1u64
+    }
+}

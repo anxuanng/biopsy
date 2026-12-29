@@ -221,16 +221,40 @@ fn cmd_capture(args: [str]) needs { std.sys.Stdio, std.sys.Fs, biopsy.platform.w
     }
 }
 
-fn cmd_bench(args: [str]) needs { std.sys.Stdio, biopsy.platform.win32.Win32 } fails { std.sys.IoError, image.Error, std.Malformed, std.Overflow } {
+fn cmd_bench(args: [str]) needs { std.sys.Stdio, biopsy.platform.win32.Win32, biopsy.platform.dxgi.DxgiApi, biopsy.platform.com.Com, std.Unsafe } fails { std.sys.IoError, image.Error, std.Malformed, std.Overflow } {
     let rounds: u64 = if args.len() > 0u64 { std.num.parse_u64(args[0u64])? } else { 5u64 }
     if rounds == 0u64 {
         rounds = 1u64
     }
     let monitors = biopsy.platform.win32.list_monitors()
     let rect = monitors[0u64].rect
-    // Warm up once before timing.
-    let _warm = biopsy.platform.win32.capture_rect(rect)?
 
+    // Benchmark DXGI Desktop Duplication first.
+    let dxgi = biopsy.platform.dxgi.init_capturer()
+    defer { biopsy.platform.dxgi.close_capturer(mut dxgi) }
+    if dxgi.ready {
+        let out_bgra = Vec.filled<u8>(rect.width.to_u64() * rect.height.to_u64() * 4u64, 0u8)
+        let _w = biopsy.platform.dxgi.try_capture_output(mut dxgi, 0u64, mut out_bgra)
+        let dx_times: Vec<u64> = Vec.with_capacity(rounds)
+        let d: u64 = 0u64
+        while d < rounds {
+            let t0 = std.perf.now_ns()
+            let _ok = biopsy.platform.dxgi.try_capture_output(mut dxgi, 0u64, mut out_bgra)
+            let t1 = std.perf.now_ns()
+            dx_times.push(t1 - t0)
+            d += 1u64
+        }
+        dx_times.sort()
+        let mid = rounds / 2u64
+        let last = rounds - 1u64
+        write_out("bench dxgi ${rect.width}x${rect.height} ($rounds rounds, outputs=${dxgi.outputs.len()})\n")?
+        write_out("  dxgi_ms:    median=${fmt_ns_as_ms(dx_times[mid])} min=${fmt_ns_as_ms(dx_times[0u64])} max=${fmt_ns_as_ms(dx_times[last])}\n")?
+    } else {
+        write_out("bench dxgi: unavailable (using GDI fallback)\n")?
+    }
+
+    // Warm up GDI once before timing.
+    let _warm = biopsy.platform.win32.capture_rect(rect)?
     let cap_times: Vec<u64> = Vec.with_capacity(rounds)
     let enc_times: Vec<u64> = Vec.with_capacity(rounds)
     let last_bytes: u64 = 0u64
@@ -250,13 +274,14 @@ fn cmd_bench(args: [str]) needs { std.sys.Stdio, biopsy.platform.win32.Win32 } f
     enc_times.sort()
     let mid = rounds / 2u64
     let last = rounds - 1u64
-    write_out("bench ${rect.width}x${rect.height} ($rounds rounds, last png $last_bytes B)\n")?
+    write_out("bench gdi+png ${rect.width}x${rect.height} ($rounds rounds, last png $last_bytes B)\n")?
     write_out("  capture_ms: median=${fmt_ns_as_ms(cap_times[mid])} min=${fmt_ns_as_ms(cap_times[0u64])} max=${fmt_ns_as_ms(cap_times[last])}\n")?
     write_out("  encode_ms:  median=${fmt_ns_as_ms(enc_times[mid])} min=${fmt_ns_as_ms(enc_times[0u64])} max=${fmt_ns_as_ms(enc_times[last])}\n")?
 }
 
 pub fn main() fails { std.sys.IoError, image.Error, std.Malformed, std.Overflow } {
-    provide { std.sys.Host, biopsy.platform.win32.Win32 } {
+    provide { std.Unsafe } {
+        provide { std.sys.Host, biopsy.platform.win32.Win32, biopsy.platform.dxgi.DxgiApi, biopsy.platform.com.Com } {
         biopsy.platform.win32.init_dpi()
         let args = std.os.args()
         if args.len() == 0u64 {
@@ -282,6 +307,7 @@ pub fn main() fails { std.sys.IoError, image.Error, std.Malformed, std.Overflow 
             cmd_bench(rest.view_of())?
         } else {
             write_out("biopsy: unknown command `$cmd`\n\n$HELP")?
+        }
         }
     }
 }

@@ -1,0 +1,54 @@
+namespace biopsy.platform.com
+
+/// Pure-Blood COM vtable invocation helpers via Blood `@indirect` trampolines.
+/// Every vtable slot index used by callers MUST be verified against Windows SDK headers.
+extern service Com {
+    @indirect
+    fn call_release(fp: u64, obj: u64) -> u32
+    @indirect
+    fn call_enum_adapters1(fp: u64, factory: u64, index: u32, mut adapter: u64) -> i32
+    @indirect
+    fn call_enum_outputs(fp: u64, adapter: u64, index: u32, mut output: u64) -> i32
+    @indirect
+    fn call_query_interface(fp: u64, obj: u64, @ptr iid: [u8], mut out_obj: u64) -> i32
+    @indirect
+    fn call_get_desc(fp: u64, output: u64, @ptr mut desc: [u8]) -> i32
+    @indirect
+    fn call_duplicate_output(fp: u64, output1: u64, device: u64, mut dupl: u64) -> i32
+    @indirect
+    fn call_acquire_next_frame(fp: u64, dupl: u64, timeout_ms: u32, @ptr mut frame_info: [u8], mut resource: u64) -> i32
+    @indirect
+    fn call_release_frame(fp: u64, dupl: u64) -> i32
+    @indirect
+    fn call_create_texture2d(fp: u64, device: u64, @ptr desc: [u8], init_data: u64, mut tex: u64) -> i32
+    @indirect
+    fn call_get_immediate_context(fp: u64, device: u64, mut ctx: u64)
+    @indirect
+    fn call_copy_resource(fp: u64, ctx: u64, dst: u64, src: u64)
+    @indirect
+    fn call_map(fp: u64, ctx: u64, resource: u64, subresource: u32, map_type: u32, map_flags: u32, @ptr mut mapped: [u8]) -> i32
+    @indirect
+    fn call_unmap(fp: u64, ctx: u64, resource: u64, subresource: u32)
+}
+
+pub fn vtable_slot(obj: u64, index: u64) -> u64 needs { std.Unsafe } {
+    let vtbl = std.ffi.Ptr.read<u64>(std.ffi.Ptr.from_raw<u64>(obj))
+    std.ffi.Ptr.read_at<u64>(std.ffi.Ptr.from_raw<u64>(vtbl), index)
+}
+
+pub fn release(obj: u64) needs { Com, std.Unsafe } {
+    if obj != 0u64 {
+        let fp = vtable_slot(obj, 2u64)
+        let _ = Com.call_release(fp, obj)
+    }
+}
+
+pub fn query_interface(obj: u64, iid: [u8]) -> u64 needs { Com, std.Unsafe } {
+    if obj == 0u64 {
+        return 0u64
+    }
+    let out: u64 = 0u64
+    let fp = vtable_slot(obj, 0u64)
+    let hr = Com.call_query_interface(fp, obj, iid, mut out)
+    if hr >= 0i32 { out } else { 0u64 }
+}

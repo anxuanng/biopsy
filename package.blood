@@ -1,6 +1,6 @@
 Package {
     name: "biopsy"
-    version: "0.1.0"
+    version: "0.2.0"
     entry: "biopsy.main.main"
     deps: [
         Dep { name: "image", source: .Blood }
@@ -12,6 +12,13 @@ Package {
     }
     ffi: Ffi {
         symbols: [
+            "@indirect",
+            "biopsy_wndproc",
+            "biopsy_keyhook",
+            "biopsy_wndproc_addr",
+            "biopsy_keyhook_addr",
+            "CreateDXGIFactory1",
+            "D3D11CreateDevice",
             "SetProcessDpiAwarenessContext",
             "GetSystemMetrics",
             "EnumDisplayDevicesA",
@@ -22,9 +29,11 @@ Package {
             "CloseClipboard",
             "EmptyClipboard",
             "SetClipboardData",
+            "RegisterClipboardFormatA",
             "CreateCompatibleDC",
             "DeleteDC",
             "CreateCompatibleBitmap",
+            "CreateDIBSection",
             "SelectObject",
             "DeleteObject",
             "BitBlt",
@@ -33,10 +42,82 @@ Package {
             "GlobalLock",
             "GlobalUnlock",
             "GlobalFree",
-            "RtlMoveMemory"
+            "RtlMoveMemory",
+            "DwmSetWindowAttribute",
+            "DwmGetWindowAttribute",
+            "DwmFlush",
+            "GetTopWindow",
+            "GetWindow",
+            "IsWindowVisible",
+            "IsIconic",
+            "GetWindowLongW",
+            "GetWindowLongPtrW",
+            "SetWindowLongPtrW",
+            "GetWindowThreadProcessId",
+            "GetCurrentProcessId",
+            "RegGetValueW",
+            "PlaySoundW",
+            "GetLocalTime",
+            "GetEnvironmentVariableA",
+            "FreeConsole",
+            "GetModuleHandleW",
+            "RegisterClassExW",
+            "CreateWindowExW",
+            "DestroyWindow",
+            "DefWindowProcW",
+            "ShowWindow",
+            "SetWindowPos",
+            "SetForegroundWindow",
+            "SetFocus",
+            "InvalidateRect",
+            "UpdateWindow",
+            "BeginPaint",
+            "EndPaint",
+            "GetMessageW",
+            "PeekMessageW",
+            "TranslateMessage",
+            "DispatchMessageW",
+            "PostMessageW",
+            "PostQuitMessage",
+            "SendMessageW",
+            "SetCapture",
+            "ReleaseCapture",
+            "SetTimer",
+            "KillTimer",
+            "GetCursorPos",
+            "SetCursorPos",
+            "LoadCursorW",
+            "SetCursor",
+            "LoadImageW",
+            "GetKeyState",
+            "FindWindowW",
+            "GetForegroundWindow",
+            "GetWindowRect",
+            "SetLayeredWindowAttributes",
+            "SetWindowsHookExW",
+            "UnhookWindowsHookEx",
+            "CallNextHookEx",
+            "Shell_NotifyIconW",
+            "ShellExecuteW",
+            "CreatePopupMenu",
+            "AppendMenuW",
+            "TrackPopupMenu",
+            "DestroyMenu",
+            "SendInput",
+            "Sleep",
+            "GetModuleFileNameW",
+            "AddFontResourceExW",
+            "RemoveFontResourceExW",
+            "CreateFontW",
+            "SetBkMode",
+            "SetTextColor",
+            "DrawTextW",
+            "GetTextExtentPoint32W",
+            "GetDpiForMonitor"
         ]
         windows: Link {
-            libs: ["user32", "gdi32", "kernel32"]
+            c_sources: ["src/platform/cb_addrs.c"]
+            libs: ["user32", "gdi32", "kernel32", "dxgi", "d3d11", "dwmapi", "advapi32", "winmm", "shell32", "shcore"]
         }
     }
 }
