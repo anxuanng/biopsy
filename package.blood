@@ -19,6 +19,7 @@ Package {
             "biopsy_keyhook_addr",
             "CreateDXGIFactory1",
             "D3D11CreateDevice",
+            "D2D1CreateFactory",
             "SetProcessDpiAwarenessContext",
             "GetSystemMetrics",
             "EnumDisplayDevicesA",
@@ -55,6 +56,8 @@ Package {
             "SetWindowLongPtrW",
             "GetWindowThreadProcessId",
             "GetCurrentProcessId",
+            "GetCurrentProcess",
+            "SetPriorityClass",
             "RegGetValueW",
             "PlaySoundW",
             "GetLocalTime",
@@ -117,7 +120,7 @@ Package {
         ]
         windows: Link {
             c_sources: ["src/platform/cb_addrs.c"]
-            libs: ["user32", "gdi32", "kernel32", "dxgi", "d3d11", "dwmapi", "advapi32", "winmm", "shell32", "shcore"]
+            libs: ["user32", "gdi32", "kernel32", "dxgi", "d3d11", "d2d1", "dwmapi", "advapi32", "winmm", "shell32", "shcore"]
         }
     }
 }

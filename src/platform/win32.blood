@@ -58,6 +58,8 @@ extern service Win32 {
     fn get_window_long_w(hwnd: u64, index: i32) -> i32 = "GetWindowLongW"
     fn get_window_thread_pid(hwnd: u64, mut pid: u32) -> u32 = "GetWindowThreadProcessId"
     fn get_current_pid() -> u32 = "GetCurrentProcessId"
+    fn get_current_process() -> u64 = "GetCurrentProcess"
+    fn set_priority_class(proc_h: u64, cls: u32) -> i32 = "SetPriorityClass"
     fn reg_get_value_w(hkey: u64, @ptr subkey: [u16], @ptr value: [u16], flags: u32, mut typ: u32, @ptr mut data: [u8], mut size: u32) -> i32 = "RegGetValueW"
     fn play_sound_w(@ptr sound: [u8], hmod: u64, flags: u32) -> i32 = "PlaySoundW"
     fn get_local_time(@ptr mut st: [u8]) = "GetLocalTime"
@@ -154,9 +156,12 @@ pub fn write_u32_le(mut bytes: Vec<u8>, off: u64, v: u32) {
     bytes[off + 3u64] = ((v >> 24u32) & 0xFFu32).to_u8()
 }
 
-@overflow(wrap)
 pub fn read_i32_le(bytes: [u8], off: u64) -> i32 {
     read_u32_le(bytes, off).to_i32()
+}
+
+pub fn raise_process_priority() needs { Win32 } {
+    let _ = Win32.set_priority_class(Win32.get_current_process(), 0x00008000u32)
 }
 
 pub fn init_dpi() needs { Win32 } {

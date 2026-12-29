@@ -236,9 +236,9 @@ fn apply_action(mut st: MarkupState, act: i32) {
 }
 
 pub fn run_markup(img_w: i32, img_h: i32, move base: Vec<u8>, fp: biopsy.ui.dib_surface.FontPack) -> MarkupOutcome needs { biopsy.platform.win32.Win32, biopsy.platform.win32_ui.WinUi, biopsy.ui.dib_surface.GdiText, std.Unsafe } {
-    let win_w = std.num.max(img_w + 48i32, 880i32)
-    let win_h = std.num.max(img_h + 92i32, 320i32)
     let mon = biopsy.platform.win32.virtual_screen()
+    let win_w = std.num.min(std.num.max(img_w + 48i32, 880i32), std.num.max(mon.width, 320i32))
+    let win_h = std.num.min(std.num.max(img_h + 92i32, 320i32), std.num.max(mon.height, 240i32))
     let win_x = mon.left + std.num.max((mon.width - win_w) / 2i32, 0i32)
     let win_y = mon.top + std.num.max((mon.height - win_h) / 2i32, 0i32)
 

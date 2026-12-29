@@ -345,7 +345,7 @@ fn cmd_bench(args: [str]) needs { std.sys.Stdio, biopsy.platform.win32.Win32, bi
 
 pub fn main() fails { std.sys.IoError, std.sys.Nonzero, image.Error, std.Malformed, std.Overflow } {
     provide { std.Unsafe } {
-        provide { std.sys.Host, std.os.Libc, biopsy.platform.win32.Win32, biopsy.platform.win32_ui.WinUi, biopsy.platform.dxgi.DxgiApi, biopsy.platform.com.Com, biopsy.ui.dib_surface.GdiText } {
+        provide { std.sys.Host, std.os.Libc, biopsy.platform.win32.Win32, biopsy.platform.win32_ui.WinUi, biopsy.platform.dxgi.DxgiApi, biopsy.platform.d2d.D2dApi, biopsy.platform.com.Com, biopsy.ui.dib_surface.GdiText } {
             biopsy.platform.win32.init_dpi()
             let args = std.os.args()
             if args.len() == 0u64 {

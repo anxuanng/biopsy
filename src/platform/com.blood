@@ -29,6 +29,36 @@ extern service Com {
     fn call_map(fp: u64, ctx: u64, resource: u64, subresource: u32, map_type: u32, map_flags: u32, @ptr mut mapped: [u8]) -> i32
     @indirect
     fn call_unmap(fp: u64, ctx: u64, resource: u64, subresource: u32)
+    @indirect
+    fn call_set_gpu_priority(fp: u64, obj: u64, priority: i32) -> i32
+    @indirect
+    fn call_create_swap_chain(fp: u64, factory: u64, device: u64, @ptr desc: [u8], mut swapchain: u64) -> i32
+    @indirect
+    fn call_present(fp: u64, sc: u64, sync_interval: u32, flags: u32) -> i32
+    @indirect
+    fn call_get_buffer(fp: u64, sc: u64, buf_idx: u32, @ptr riid: [u8], mut out_surf: u64) -> i32
+    @indirect
+    fn call_create_dxgi_rt(fp: u64, factory: u64, surf: u64, @ptr props: [u8], mut out_rt: u64) -> i32
+    @indirect
+    fn call_create_bitmap(fp: u64, rt: u64, size_u: u64, src_data: u64, pitch: u32, @ptr props: [u8], mut out_bmp: u64) -> i32
+    @indirect
+    fn call_create_shared_bitmap(fp: u64, rt: u64, @ptr riid: [u8], data_surf: u64, @ptr props: [u8], mut out_bmp: u64) -> i32
+    @indirect
+    fn call_create_solid_brush(fp: u64, rt: u64, @ptr color_f: [u8], brush_props: u64, mut out_brush: u64) -> i32
+    @indirect
+    fn call_draw_rect(fp: u64, rt: u64, @ptr rect_f: [u8], brush: u64, stroke_w: f32, stroke_style: u64)
+    @indirect
+    fn call_fill_rect(fp: u64, rt: u64, @ptr rect_f: [u8], brush: u64)
+    @indirect
+    fn call_draw_bitmap(fp: u64, rt: u64, bmp: u64, @ptr dst_rect_f: [u8], opacity: f32, interp: u32, src_rect_ptr: u64)
+    @indirect
+    fn call_draw_bitmap_src(fp: u64, rt: u64, bmp: u64, @ptr dst_rect_f: [u8], opacity: f32, interp: u32, @ptr src_rect_f: [u8])
+    @indirect
+    fn call_begin_draw(fp: u64, rt: u64)
+    @indirect
+    fn call_end_draw(fp: u64, rt: u64, tag1: u64, tag2: u64) -> i32
+    @indirect
+    fn call_copy_from_memory(fp: u64, bmp: u64, dst_rect_u: u64, @ptr src_data: [u8], pitch: u32) -> i32
 }
 
 pub fn vtable_slot(obj: u64, index: u64) -> u64 needs { std.Unsafe } {

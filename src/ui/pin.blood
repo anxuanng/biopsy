@@ -11,7 +11,8 @@ pub fn run_pin(img_w: i32, img_h: i32, pixels: [u8]) needs { biopsy.platform.win
     let cls_w = biopsy.platform.win32.utf16_nul("biopsy.pin")
     let title_w = biopsy.platform.win32.utf16_nul("biopsy pin")
     let hinst = biopsy.platform.win32_ui.WinUi.get_module_handle_w(0u64)
-    let mon = biopsy.platform.win32.list_monitors()[0u64].rect
+    let mons = biopsy.platform.win32.list_monitors()
+    let mon = if mons.len() > 0u64 { mons[0u64].rect } else { biopsy.platform.win32.virtual_screen() }
     let scale = 1.0f32
     let alpha: u8 = 255u8
     let win_w = img_w
@@ -32,6 +33,7 @@ pub fn run_pin(img_w: i32, img_h: i32, pixels: [u8]) needs { biopsy.platform.win
     let _ = biopsy.platform.win32_ui.WinUi.set_layered_attr(hwnd, 0u32, alpha, biopsy.platform.win32_ui.LWA_ALPHA)
 
     let surf = biopsy.ui.dib_surface.create_surface(win_w, win_h)
+    defer { biopsy.ui.dib_surface.free_surface(mut surf) }
     let c = biopsy.ui.canvas.new_canvas(win_w, win_h)
     biopsy.ui.canvas.copy_full(mut c, pixels)
     biopsy.ui.canvas.stroke_rect(mut c, 0i32, 0i32, win_w, win_h, 1i32, biopsy.core.palette.light().rule)
@@ -120,5 +122,4 @@ pub fn run_pin(img_w: i32, img_h: i32, pixels: [u8]) needs { biopsy.platform.win
             let _ = biopsy.platform.win32_ui.WinUi.dispatch_message_w(msg.view_of())
         }
     }
-    biopsy.ui.dib_surface.free_surface(mut surf)
 }

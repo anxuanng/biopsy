@@ -62,6 +62,23 @@ pub fn install_self() needs { std.sys.Stdio, std.sys.Fs, std.sys.Process, biopsy
     if !written {
         fail std.sys.IoError { kind: std.sys.IoKind.Other { code: 32i32 }, path: dst }
     }
+    let _ad: Option<u64> = try { std.sys.Fs.make_dir_all("$dir\\assets\\fonts")?; 0u64 }
+    let asset_files = [
+        "assets\\biopsy.ico",
+        "assets\\fonts\\Inter-Regular.ttf",
+        "assets\\fonts\\Inter-SemiBold.ttf",
+        "assets\\fonts\\JetBrainsMono-Regular.ttf"
+    ]
+    let ai: u64 = 0u64
+    while ai < asset_files.len() {
+        let rel = asset_files[ai]
+        let _cp: Option<u64> = try {
+            let ab = std.sys.Fs.read("$src_dir\\$rel")?
+            std.sys.Fs.write("$dir\\$rel", ab)?
+            0u64
+        }
+        ai += 1u64
+    }
     let cmd = std.sys.Command {
         program: "reg.exe"
         args: ["add", "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run", "/v", "biopsy", "/t", "REG_SZ", "/d", "\"$dst\" daemon", "/f"]

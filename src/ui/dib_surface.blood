@@ -40,6 +40,8 @@ pub struct FontPack {
     pub scratch_dc: u64
     pub scratch_bmp: u64
     pub scratch_bits: u64
+    pub tb_label_w: [i32; 9]
+    pub tb_chip_w: [f32; 9]
 }
 
 fn try_load_font_file(path: str) -> bool needs { GdiText } {
@@ -82,17 +84,35 @@ pub fn load_fonts(scale: f32) -> FontPack needs { GdiText, biopsy.platform.win32
     let _ = GdiText.select_object(dc, bmp)
     let _ = GdiText.set_bk_mode(dc, TRANSPARENT)
     let _ = GdiText.set_text_color(dc, 0x00FFFFFFu32)
-    FontPack {
-        ui_regular: make_font(ui_px, FW_NORMAL, ui_face)
-        ui_semibold: make_font(ui_px, FW_SEMIBOLD, ui_semi_face)
-        ui_title: make_font(title_px, FW_SEMIBOLD, ui_semi_face)
-        mono: make_font(mono_px, FW_NORMAL, mono_face)
-        kbd: make_font(kbd_px, FW_NORMAL, mono_face)
+    let ui_reg = make_font(ui_px, FW_NORMAL, ui_face)
+    let ui_semi = make_font(ui_px, FW_SEMIBOLD, ui_semi_face)
+    let ui_ttl = make_font(title_px, FW_SEMIBOLD, ui_semi_face)
+    let mono_f = make_font(mono_px, FW_NORMAL, mono_face)
+    let kbd_f = make_font(kbd_px, FW_NORMAL, mono_face)
+    let fp = FontPack {
+        ui_regular: ui_reg
+        ui_semibold: ui_semi
+        ui_title: ui_ttl
+        mono: mono_f
+        kbd: kbd_f
         loaded_custom: c1 && c2 && c3
         scratch_dc: dc
         scratch_bmp: bmp
         scratch_bits: bits
+        tb_label_w: [0i32; 9]
+        tb_chip_w: [0.0f32; 9]
     }
+    let labels = ["region", "window", "screen", "free", "draw", "video", "text", "color", "close"]
+    let keys = ["R", "W", "S", "F", "D", "V", "T", "C", "ESC"]
+    let ti: u64 = 0u64
+    while ti < 9u64 {
+        let (lw, _) = measure_text(fp, ui_reg, labels[ti])
+        let (kw, _) = measure_text(fp, kbd_f, keys[ti])
+        fp.tb_label_w[ti] = lw
+        fp.tb_chip_w[ti] = biopsy.core.toolbar.kbd_chip_width(kw.to_f32(), scale)
+        ti += 1u64
+    }
+    fp
 }
 
 pub fn free_fonts(mut fp: FontPack) needs { GdiText } {

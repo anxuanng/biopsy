@@ -109,7 +109,7 @@ pub fn run_compare(rounds_in: u64) needs { std.sys.Stdio, biopsy.platform.win32.
         while (std.perf.now_ns() - t0) < 3000000000u64 && (shown_ns == 0u64 || dim_ns == 0u64) {
             if shown_ns == 0u64 {
                 ov_hwnd = biopsy.platform.win32_ui.WinUi.find_window_w(ov_cls.view_of(), 0u64)
-                if ov_hwnd != 0u64 { shown_ns = std.perf.now_ns() - t0 }
+                if ov_hwnd != 0u64 && biopsy.platform.win32.Win32.is_window_visible(ov_hwnd) != 0i32 { shown_ns = std.perf.now_ns() - t0 }
             }
             if dim_ns == 0u64 && dxgi.ready {
                 if biopsy.platform.dxgi.try_capture_output(mut dxgi, 0u64, mut buf) {

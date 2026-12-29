@@ -47,6 +47,9 @@ public static class BiopsyTestWin32 {
     public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
 
     [DllImport("user32.dll")]
+    public static extern bool IsWindowVisible(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
     public static extern bool PostMessageW(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
 }
 "@
@@ -60,6 +63,27 @@ function Wait-Window {
         Start-Sleep -Milliseconds 15
     }
     return [IntPtr]::Zero
+}
+
+function Wait-VisibleWindow {
+    param([string]$ClassName, [int]$TimeoutMs = 4000)
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+    while ($sw.ElapsedMilliseconds -lt $TimeoutMs) {
+        $h = [BiopsyTestWin32]::FindWindowW($ClassName, [IntPtr]::Zero)
+        if ($h -ne [IntPtr]::Zero -and [BiopsyTestWin32]::IsWindowVisible($h)) { return $h }
+        Start-Sleep -Milliseconds 15
+    }
+    return [IntPtr]::Zero
+}
+
+function Wait-HiddenWindow {
+    param([IntPtr]$Hwnd, [int]$TimeoutMs = 3000)
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+    while ($sw.ElapsedMilliseconds -lt $TimeoutMs) {
+        if (-not [BiopsyTestWin32]::IsWindowVisible($Hwnd)) { return $true }
+        Start-Sleep -Milliseconds 15
+    }
+    return $false
 }
 
 function Wait-WindowGone {
@@ -133,8 +157,8 @@ try {
         $null = & $Exe capture region
         if ($LASTEXITCODE -ne 0) { throw "capture region IPC failed ($LASTEXITCODE)" }
 
-        $ov = Wait-Window -ClassName "biopsy.overlay" -TimeoutMs 4000
-        if ($ov -eq [IntPtr]::Zero) { throw "biopsy.overlay window did not appear" }
+        $ov = Wait-VisibleWindow -ClassName "biopsy.overlay" -TimeoutMs 4000
+        if ($ov -eq [IntPtr]::Zero) { throw "biopsy.overlay window did not become visible" }
 
         $rect = New-Object BiopsyTestWin32+RECT
         $gotRect = [BiopsyTestWin32]::GetWindowRect($ov, [ref]$rect)
@@ -146,8 +170,8 @@ try {
         $WM_KEYDOWN = 0x0100
         $VK_ESCAPE = 0x1B
         $null = [BiopsyTestWin32]::PostMessageW($ov, $WM_KEYDOWN, [IntPtr]$VK_ESCAPE, [IntPtr]::Zero)
-        if (-not (Wait-WindowGone -ClassName "biopsy.overlay" -TimeoutMs 3000)) {
-            throw "biopsy.overlay did not close on Escape"
+        if (-not (Wait-HiddenWindow -Hwnd $ov -TimeoutMs 3000)) {
+            throw "biopsy.overlay did not hide on Escape"
         }
 
         $null = & $Exe quit

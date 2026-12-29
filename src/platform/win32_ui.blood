@@ -131,6 +131,7 @@ pub const SW_SHOWNORMAL: i32 = 1i32
 pub const HWND_TOPMOST: u64 = 0xFFFFFFFFFFFFFFFFu64
 pub const SWP_NOSIZE: u32 = 0x0001u32
 pub const SWP_NOMOVE: u32 = 0x0002u32
+pub const SWP_NOZORDER: u32 = 0x0004u32
 pub const SWP_NOACTIVATE: u32 = 0x0010u32
 pub const SWP_SHOWWINDOW: u32 = 0x0040u32
 pub const CS_HREDRAW: u32 = 0x0002u32
@@ -286,6 +287,7 @@ pub fn free_mem(mem: u64) needs { WinUi } {
 
 pub fn register_class(class_name: str, style: u32) needs { WinUi, std.Unsafe } {
     let name_addr = alloc_copy_utf16(class_name)
+    defer { free_mem(name_addr) }
     let hinst = WinUi.get_module_handle_w(0u64)
     let proc_addr = WinUi.wndproc_addr()
     let cur = WinUi.load_cursor_w(0u64, IDC_ARROW)

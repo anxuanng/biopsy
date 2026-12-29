@@ -52,6 +52,10 @@ fn iid_d3d11_texture2d() -> Vec<u8> {
     [0xf2u8, 0xaau8, 0x15u8, 0x6fu8, 0x08u8, 0xd2u8, 0x89u8, 0x4eu8, 0x9au8, 0xb4u8, 0x48u8, 0x95u8, 0x35u8, 0xd3u8, 0x4fu8, 0x9cu8]
 }
 
+fn iid_dxgi_device() -> Vec<u8> {
+    [0xfau8, 0x77u8, 0xecu8, 0x54u8, 0x77u8, 0x13u8, 0xe6u8, 0x44u8, 0x8cu8, 0x32u8, 0x88u8, 0xfdu8, 0x5fu8, 0x44u8, 0xc8u8, 0x4cu8]
+}
+
 fn read_u32_le(b: [u8], off: u64) -> u32 {
     b[off].to_u32() | (b[off + 1u64].to_u32() << 8u32) | (b[off + 2u64].to_u32() << 16u32) | (b[off + 3u64].to_u32() << 24u32)
 }
@@ -60,7 +64,6 @@ fn read_u64_le(b: [u8], off: u64) -> u64 {
     read_u32_le(b, off).to_u64() | (read_u32_le(b, off + 4u64).to_u64() << 32u64)
 }
 
-@overflow(wrap)
 fn read_i32_le(b: [u8], off: u64) -> i32 {
     read_u32_le(b, off).to_i32()
 }
@@ -77,16 +80,37 @@ pub struct OutputDup {
     pub rect: biopsy.core.geometry.PixelRect
     pub dupl: u64
     pub staging: u64
+    pub gpu_tex: u64
     pub width: u32
     pub height: u32
     pub has_frame: bool
 }
 
 pub struct DxgiCapturer {
+    pub factory: u64
     pub device: u64
     pub context: u64
     pub outputs: Vec<OutputDup>
     pub ready: bool
+}
+
+fn create_gpu_texture(device: u64, width: u32, height: u32) -> u64 needs { biopsy.platform.com.Com, std.Unsafe } {
+    let desc = Vec.filled<u8>(44u64, 0u8)
+    write_u32_le(mut desc, 0u64, width)
+    write_u32_le(mut desc, 4u64, height)
+    write_u32_le(mut desc, 8u64, 1u32)   // MipLevels
+    write_u32_le(mut desc, 12u64, 1u32)  // ArraySize
+    write_u32_le(mut desc, 16u64, DXGI_FORMAT_B8G8R8A8_UNORM)
+    write_u32_le(mut desc, 20u64, 1u32)  // SampleDesc.Count
+    write_u32_le(mut desc, 24u64, 0u32)  // SampleDesc.Quality
+    write_u32_le(mut desc, 28u64, 0u32)  // D3D11_USAGE_DEFAULT
+    write_u32_le(mut desc, 32u64, 0x28u32)  // SHADER_RESOURCE | RENDER_TARGET
+    write_u32_le(mut desc, 36u64, 0u32)  // CPUAccessFlags
+    write_u32_le(mut desc, 40u64, 0u32)  // MiscFlags
+    let tex: u64 = 0u64
+    let fp = biopsy.platform.com.vtable_slot(device, 5u64)
+    let hr = biopsy.platform.com.Com.call_create_texture2d(fp, device, desc.view_of(), 0u64, mut tex)
+    if hr >= 0i32 { tex } else { 0u64 }
 }
 
 fn create_staging_texture(device: u64, width: u32, height: u32) -> u64 needs { biopsy.platform.com.Com, std.Unsafe } {
@@ -109,13 +133,13 @@ fn create_staging_texture(device: u64, width: u32, height: u32) -> u64 needs { b
 }
 
 pub fn init_capturer() -> DxgiCapturer needs { DxgiApi, biopsy.platform.com.Com, std.Unsafe } {
-    let cap = DxgiCapturer { device: 0u64, context: 0u64, outputs: [], ready: false }
+    let cap = DxgiCapturer { factory: 0u64, device: 0u64, context: 0u64, outputs: [], ready: false }
     let factory: u64 = 0u64
     let f_iid = iid_dxgi_factory1()
     if DxgiApi.create_dxgi_factory1(f_iid.view_of(), mut factory) < 0i32 || factory == 0u64 {
         return cap
     }
-    defer { biopsy.platform.com.release(factory) }
+    cap.factory = factory
 
     let device: u64 = 0u64
     let ctx: u64 = 0u64
@@ -124,7 +148,7 @@ pub fn init_capturer() -> DxgiCapturer needs { DxgiApi, biopsy.platform.com.Com,
         0u64,
         D3D_DRIVER_TYPE_HARDWARE,
         0u64,
-        0u32,
+        0x20u32,  // D3D11_CREATE_DEVICE_BGRA_SUPPORT (required for Direct2D interop)
         0u64,
         0u32,
         D3D11_SDK_VERSION,
@@ -139,6 +163,13 @@ pub fn init_capturer() -> DxgiCapturer needs { DxgiApi, biopsy.platform.com.Com,
     }
     cap.device = device
     cap.context = ctx
+    let dev_iid = iid_dxgi_device()
+    let dxgi_dev = biopsy.platform.com.query_interface(device, dev_iid.view_of())
+    if dxgi_dev != 0u64 {
+        let fp_prio = biopsy.platform.com.vtable_slot(dxgi_dev, 10u64)
+        let _ = biopsy.platform.com.Com.call_set_gpu_priority(fp_prio, dxgi_dev, 7i32)
+        biopsy.platform.com.release(dxgi_dev)
+    }
 
     let out1_iid = iid_dxgi_output1()
     let desc_buf = Vec.filled<u8>(96u64, 0u8)
@@ -175,16 +206,20 @@ pub fn init_capturer() -> DxgiCapturer needs { DxgiApi, biopsy.platform.com.Com,
                         let hr_dup = biopsy.platform.com.Com.call_duplicate_output(fp_dup, output1, device, mut dupl)
                         if hr_dup >= 0i32 && dupl != 0u64 {
                             let staging = create_staging_texture(device, w.to_u32(), h.to_u32())
-                            if staging != 0u64 {
+                            let gpu_tex = create_gpu_texture(device, w.to_u32(), h.to_u32())
+                            if staging != 0u64 && gpu_tex != 0u64 {
                                 cap.outputs.push(OutputDup {
                                     rect: biopsy.core.geometry.PixelRect { left: left, top: top, width: w, height: h }
                                     dupl: dupl
                                     staging: staging
+                                    gpu_tex: gpu_tex
                                     width: w.to_u32()
                                     height: h.to_u32()
                                     has_frame: false
                                 })
                             } else {
+                                biopsy.platform.com.release(gpu_tex)
+                                biopsy.platform.com.release(staging)
                                 biopsy.platform.com.release(dupl)
                             }
                         }
@@ -206,6 +241,7 @@ pub fn close_capturer(mut cap: DxgiCapturer) needs { biopsy.platform.com.Com, st
     let i: u64 = 0u64
     while i < cap.outputs.len() {
         let o = cap.outputs[i]
+        biopsy.platform.com.release(o.gpu_tex)
         biopsy.platform.com.release(o.staging)
         biopsy.platform.com.release(o.dupl)
         i += 1u64
@@ -213,8 +249,10 @@ pub fn close_capturer(mut cap: DxgiCapturer) needs { biopsy.platform.com.Com, st
     cap.outputs = []
     biopsy.platform.com.release(cap.context)
     biopsy.platform.com.release(cap.device)
+    biopsy.platform.com.release(cap.factory)
     cap.context = 0u64
     cap.device = 0u64
+    cap.factory = 0u64
     cap.ready = false
 }
 
@@ -269,7 +307,7 @@ pub fn try_capture_output(mut cap: DxgiCapturer, index: u64, mut out_bgra: Vec<u
 
     if got_fresh {
         cap.outputs[index] = OutputDup {
-            rect: out.rect, dupl: out.dupl, staging: out.staging,
+            rect: out.rect, dupl: out.dupl, staging: out.staging, gpu_tex: out.gpu_tex,
             width: out.width, height: out.height, has_frame: true
         }
     } else if !out.has_frame {
@@ -363,7 +401,7 @@ pub fn try_capture_output_into(
 
     if got_fresh {
         cap.outputs[index] = OutputDup {
-            rect: out.rect, dupl: out.dupl, staging: out.staging,
+            rect: out.rect, dupl: out.dupl, staging: out.staging, gpu_tex: out.gpu_tex,
             width: out.width, height: out.height, has_frame: true
         }
     } else if out.has_frame && !force_readback {
@@ -419,4 +457,109 @@ pub fn prime_into(
         oi += 1u64
     }
     all_ok
+}
+
+/// GPU-only desktop capture into each output's VRAM `gpu_tex` (zero staging map, zero CPU copy).
+pub fn capture_all_gpu(mut cap: DxgiCapturer) -> bool needs { biopsy.platform.com.Com, std.Unsafe } {
+    if !cap.ready {
+        return false
+    }
+    let frame_info = Vec.filled<u8>(48u64, 0u8)
+    let tex_iid = iid_d3d11_texture2d()
+    let fp_copy = biopsy.platform.com.vtable_slot(cap.context, 47u64)
+    let all_ok = true
+    let oi: u64 = 0u64
+    while oi < cap.outputs.len() {
+        let out = cap.outputs[oi]
+        let fp_acq = biopsy.platform.com.vtable_slot(out.dupl, 8u64)
+        let fp_rel = biopsy.platform.com.vtable_slot(out.dupl, 14u64)
+        let got_fresh = false
+        let tries: u32 = 0u32
+        let timeout: u32 = if out.has_frame { 0u32 } else { 40u32 }
+        while tries < 8u32 {
+            let resource: u64 = 0u64
+            let hr = biopsy.platform.com.Com.call_acquire_next_frame(fp_acq, out.dupl, timeout, mut frame_info.slice_mut(0u64, 48u64), mut resource)
+            if hr == DXGI_ERROR_WAIT_TIMEOUT {
+                break
+            }
+            if hr == DXGI_ERROR_ACCESS_LOST {
+                cap.ready = false
+                return false
+            }
+            if hr < 0i32 || resource == 0u64 {
+                break
+            }
+            let tex = biopsy.platform.com.query_interface(resource, tex_iid.view_of())
+            biopsy.platform.com.release(resource)
+            if tex != 0u64 {
+                biopsy.platform.com.Com.call_copy_resource(fp_copy, cap.context, out.gpu_tex, tex)
+                biopsy.platform.com.release(tex)
+                got_fresh = true
+            }
+            let _ = biopsy.platform.com.Com.call_release_frame(fp_rel, out.dupl)
+            timeout = 0u32
+            tries += 1u32
+        }
+        if got_fresh {
+            cap.outputs[oi] = OutputDup {
+                rect: out.rect, dupl: out.dupl, staging: out.staging, gpu_tex: out.gpu_tex,
+                width: out.width, height: out.height, has_frame: true
+            }
+        } else if !out.has_frame {
+            all_ok = false
+        }
+        oi += 1u64
+    }
+    all_ok
+}
+
+/// Copies cached VRAM `gpu_tex` frames back to CPU `full_buf` lazily (for loupe/color-pick/save).
+pub fn readback_gpu_into(
+    mut cap: DxgiCapturer,
+    mut full_buf: Vec<u8>,
+    bounds: biopsy.core.geometry.PixelRect
+) -> bool needs { DxgiApi, biopsy.platform.com.Com, std.Unsafe } {
+    if !cap.ready {
+        return false
+    }
+    let fp_copy = biopsy.platform.com.vtable_slot(cap.context, 47u64)
+    let fp_map = biopsy.platform.com.vtable_slot(cap.context, 14u64)
+    let fp_unmap = biopsy.platform.com.vtable_slot(cap.context, 15u64)
+    let dst_stride = bounds.width.to_u64() * 4u64
+    let mapped = Vec.filled<u8>(16u64, 0u8)
+    let oi: u64 = 0u64
+    while oi < cap.outputs.len() {
+        let out = cap.outputs[oi]
+        if out.gpu_tex == 0u64 || out.staging == 0u64 {
+            return false
+        }
+        biopsy.platform.com.Com.call_copy_resource(fp_copy, cap.context, out.staging, out.gpu_tex)
+        let hr_map = biopsy.platform.com.Com.call_map(fp_map, cap.context, out.staging, 0u32, D3D11_MAP_READ, 0u32, mut mapped.slice_mut(0u64, 16u64))
+        if hr_map < 0i32 {
+            return false
+        }
+        let data_ptr = read_u64_le(mapped.view_of(), 0u64)
+        let row_pitch = read_u32_le(mapped.view_of(), 8u64).to_u64()
+        if data_ptr == 0u64 {
+            biopsy.platform.com.Com.call_unmap(fp_unmap, cap.context, out.staging, 0u32)
+            return false
+        }
+        let row_bytes = out.width.to_u64() * 4u64
+        let h = out.height.to_u64()
+        let dst_x = (out.rect.left - bounds.left).to_u64()
+        let dst_y = (out.rect.top - bounds.top).to_u64()
+        if row_pitch == row_bytes && dst_stride == row_bytes && dst_x == 0u64 && dst_y == 0u64 {
+            DxgiApi.rtl_copy_slice(mut full_buf.slice_mut(0u64, row_bytes * h), data_ptr, row_bytes * h)
+        } else {
+            let y: u64 = 0u64
+            while y < h {
+                let dst_off = (dst_y + y) * dst_stride + dst_x * 4u64
+                DxgiApi.rtl_copy_slice(mut full_buf.slice_mut(dst_off, dst_off + row_bytes), data_ptr + y * row_pitch, row_bytes)
+                y += 1u64
+            }
+        }
+        biopsy.platform.com.Com.call_unmap(fp_unmap, cap.context, out.staging, 0u32)
+        oi += 1u64
+    }
+    true
 }

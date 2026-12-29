@@ -1,0 +1,377 @@
+namespace biopsy.platform.d2d
+
+/// Zero-CPU-roundtrip Direct2D + DXGI SwapChain GPU overlay presenter in pure Blood.
+/// Desktop textures stay in GPU VRAM (`CreateSharedBitmap` over DXGI `ID3D11Texture2D`),
+/// shade/selection/crosshair draw as GPU quads, and small toolbar/chip/loupe sprites
+/// composite with premultiplied alpha. Every vtable slot and struct offset was verified
+/// against Windows 11 SDK headers via Clang.
+extern service D2dApi {
+    fn create_factory(ftype: u32, @ptr riid: [u8], opts: u64, mut factory: u64) -> i32 = "D2D1CreateFactory"
+}
+
+const DXGI_FORMAT_B8G8R8A8_UNORM: u32 = 87u32
+const DXGI_USAGE_RENDER_TARGET_OUTPUT: u32 = 0x20u32
+const D2D1_ALPHA_MODE_PREMULTIPLIED: u32 = 1u32
+const D2D1_ALPHA_MODE_IGNORE: u32 = 3u32
+
+fn iid_dxgi_surface() -> Vec<u8> {
+    [0x6cu8, 0xb5u8, 0xfcu8, 0xcau8, 0xc3u8, 0x6au8, 0x89u8, 0x48u8, 0xbfu8, 0x47u8, 0x9eu8, 0x23u8, 0xbbu8, 0xd2u8, 0x60u8, 0xecu8]
+}
+
+fn iid_d2d1_factory() -> Vec<u8> {
+    [0x47u8, 0x22u8, 0x15u8, 0x06u8, 0x50u8, 0x6fu8, 0x5au8, 0x46u8, 0x92u8, 0x45u8, 0x11u8, 0x8bu8, 0xfdu8, 0x3bu8, 0x60u8, 0x07u8]
+}
+
+fn write_u32_le(mut b: Vec<u8>, off: u64, v: u32) {
+    b[off] = (v & 0xFFu32).to_u8()
+    b[off + 1u64] = ((v >> 8u32) & 0xFFu32).to_u8()
+    b[off + 2u64] = ((v >> 16u32) & 0xFFu32).to_u8()
+    b[off + 3u64] = ((v >> 24u32) & 0xFFu32).to_u8()
+}
+
+fn write_u64_le(mut b: Vec<u8>, off: u64, v: u64) {
+    write_u32_le(mut b, off, (v & 0xFFFFFFFFu64).to_u32())
+    write_u32_le(mut b, off + 4u64, (v >> 32u64).to_u32())
+}
+
+fn write_f32_le(mut b: Vec<u8>, off: u64, v: f32) {
+    write_u32_le(mut b, off, v.to_bits())
+}
+
+fn make_rect_f(l: f32, t: f32, r: f32, bt: f32) -> Vec<u8> {
+    let b = Vec.filled<u8>(16u64, 0u8)
+    write_f32_le(mut b, 0u64, l)
+    write_f32_le(mut b, 4u64, t)
+    write_f32_le(mut b, 8u64, r)
+    write_f32_le(mut b, 12u64, bt)
+    b
+}
+
+fn make_color_f(col: biopsy.core.palette.Rgba) -> Vec<u8> {
+    let b = Vec.filled<u8>(16u64, 0u8)
+    write_f32_le(mut b, 0u64, col.red)
+    write_f32_le(mut b, 4u64, col.green)
+    write_f32_le(mut b, 8u64, col.blue)
+    write_f32_le(mut b, 12u64, col.alpha)
+    b
+}
+
+fn make_bmp_props(alpha_mode: u32) -> Vec<u8> {
+    let b = Vec.filled<u8>(16u64, 0u8)
+    write_u32_le(mut b, 0u64, DXGI_FORMAT_B8G8R8A8_UNORM)
+    write_u32_le(mut b, 4u64, alpha_mode)
+    write_f32_le(mut b, 8u64, 96.0f32)
+    write_f32_le(mut b, 12u64, 96.0f32)
+    b
+}
+
+fn create_brush(rt: u64, col: biopsy.core.palette.Rgba) -> u64 needs { biopsy.platform.com.Com, std.Unsafe } {
+    let c = make_color_f(col)
+    let out: u64 = 0u64
+    let fp = biopsy.platform.com.vtable_slot(rt, 8u64)
+    let hr = biopsy.platform.com.Com.call_create_solid_brush(fp, rt, c.view_of(), 0u64, mut out)
+    if hr >= 0i32 { out } else { 0u64 }
+}
+
+fn create_sprite_bmp(rt: u64, w: i32, h: i32) -> u64 needs { biopsy.platform.com.Com, std.Unsafe } {
+    let props = make_bmp_props(D2D1_ALPHA_MODE_PREMULTIPLIED)
+    let size_u = w.to_u64() | (h.to_u64() << 32u64)
+    let out: u64 = 0u64
+    let fp = biopsy.platform.com.vtable_slot(rt, 4u64)
+    let hr = biopsy.platform.com.Com.call_create_bitmap(fp, rt, size_u, 0u64, 0u32, props.view_of(), mut out)
+    if hr >= 0i32 { out } else { 0u64 }
+}
+
+pub struct D2dOverlay {
+    pub factory: u64
+    pub swapchain: u64
+    pub rt: u64
+    pub shade_brush: u64
+    pub sel_brush: u64
+    pub sel_shadow_brush: u64
+    pub crosshair_brush: u64
+    pub desktop_bmps: Vec<u64>
+    pub desktop_rects: Vec<biopsy.core.geometry.PixelRect>
+    pub bar_bmp: u64
+    pub bar_w: i32
+    pub bar_h: i32
+    pub loupe_bmp: u64
+    pub loupe_w: i32
+    pub loupe_h: i32
+    pub chip_bmp: u64
+    pub chip_w: i32
+    pub chip_h: i32
+    pub width: i32
+    pub height: i32
+    pub hwnd: u64
+    pub ready: bool
+}
+
+pub fn empty_d2d() -> D2dOverlay {
+    D2dOverlay {
+        factory: 0u64, swapchain: 0u64, rt: 0u64,
+        shade_brush: 0u64, sel_brush: 0u64, sel_shadow_brush: 0u64, crosshair_brush: 0u64,
+        desktop_bmps: [], desktop_rects: [],
+        bar_bmp: 0u64, bar_w: 1280i32, bar_h: 56i32,
+        loupe_bmp: 0u64, loupe_w: 240i32, loupe_h: 200i32,
+        chip_bmp: 0u64, chip_w: 180i32, chip_h: 32i32,
+        width: 0i32, height: 0i32, hwnd: 0u64, ready: false
+    }
+}
+
+pub fn close_d2d(mut d2d: D2dOverlay) needs { biopsy.platform.com.Com, std.Unsafe } {
+    biopsy.platform.com.release(d2d.chip_bmp)
+    biopsy.platform.com.release(d2d.loupe_bmp)
+    biopsy.platform.com.release(d2d.bar_bmp)
+    let i: u64 = 0u64
+    while i < d2d.desktop_bmps.len() {
+        biopsy.platform.com.release(d2d.desktop_bmps[i])
+        i += 1u64
+    }
+    d2d.desktop_bmps = []
+    d2d.desktop_rects = []
+    biopsy.platform.com.release(d2d.crosshair_brush)
+    biopsy.platform.com.release(d2d.sel_shadow_brush)
+    biopsy.platform.com.release(d2d.sel_brush)
+    biopsy.platform.com.release(d2d.shade_brush)
+    biopsy.platform.com.release(d2d.rt)
+    biopsy.platform.com.release(d2d.swapchain)
+    biopsy.platform.com.release(d2d.factory)
+    d2d.chip_bmp = 0u64
+    d2d.loupe_bmp = 0u64
+    d2d.bar_bmp = 0u64
+    d2d.crosshair_brush = 0u64
+    d2d.sel_shadow_brush = 0u64
+    d2d.sel_brush = 0u64
+    d2d.shade_brush = 0u64
+    d2d.rt = 0u64
+    d2d.swapchain = 0u64
+    d2d.factory = 0u64
+    d2d.ready = false
+}
+
+pub fn init_d2d(
+    dxgi: biopsy.platform.dxgi.DxgiCapturer,
+    hwnd: u64,
+    bounds: biopsy.core.geometry.PixelRect,
+    theme: biopsy.core.palette.Palette
+) -> D2dOverlay needs { D2dApi, biopsy.platform.com.Com, std.Unsafe } {
+    let out = empty_d2d()
+    if !dxgi.ready || dxgi.factory == 0u64 || dxgi.device == 0u64 || hwnd == 0u64 || bounds.width <= 0i32 || bounds.height <= 0i32 {
+        return out
+    }
+    let fac_iid = iid_d2d1_factory()
+    let factory: u64 = 0u64
+    if D2dApi.create_factory(0u32, fac_iid.view_of(), 0u64, mut factory) < 0i32 || factory == 0u64 {
+        return out
+    }
+    out.factory = factory
+
+    let sc_desc = Vec.filled<u8>(72u64, 0u8)
+    write_u32_le(mut sc_desc, 0u64, bounds.width.to_u32())
+    write_u32_le(mut sc_desc, 4u64, bounds.height.to_u32())
+    write_u32_le(mut sc_desc, 16u64, DXGI_FORMAT_B8G8R8A8_UNORM)
+    write_u32_le(mut sc_desc, 28u64, 1u32)
+    write_u32_le(mut sc_desc, 36u64, DXGI_USAGE_RENDER_TARGET_OUTPUT)
+    write_u32_le(mut sc_desc, 40u64, 1u32)
+    write_u64_le(mut sc_desc, 48u64, hwnd)
+    write_u32_le(mut sc_desc, 56u64, 1u32)
+    write_u32_le(mut sc_desc, 60u64, 0u32)
+    let sc: u64 = 0u64
+    let fp_sc = biopsy.platform.com.vtable_slot(dxgi.factory, 10u64)
+    if biopsy.platform.com.Com.call_create_swap_chain(fp_sc, dxgi.factory, dxgi.device, sc_desc.view_of(), mut sc) < 0i32 || sc == 0u64 {
+        close_d2d(mut out)
+        return out
+    }
+    out.swapchain = sc
+
+    let surf_iid = iid_dxgi_surface()
+    let back_surf: u64 = 0u64
+    let fp_gb = biopsy.platform.com.vtable_slot(sc, 9u64)
+    if biopsy.platform.com.Com.call_get_buffer(fp_gb, sc, 0u32, surf_iid.view_of(), mut back_surf) < 0i32 || back_surf == 0u64 {
+        close_d2d(mut out)
+        return out
+    }
+    defer { biopsy.platform.com.release(back_surf) }
+
+    let rt_props = Vec.filled<u8>(28u64, 0u8)
+    write_u32_le(mut rt_props, 0u64, 0u32)
+    write_u32_le(mut rt_props, 4u64, DXGI_FORMAT_B8G8R8A8_UNORM)
+    write_u32_le(mut rt_props, 8u64, D2D1_ALPHA_MODE_IGNORE)
+    write_f32_le(mut rt_props, 12u64, 96.0f32)
+    write_f32_le(mut rt_props, 16u64, 96.0f32)
+    let rt: u64 = 0u64
+    let fp_rt = biopsy.platform.com.vtable_slot(factory, 15u64)
+    if biopsy.platform.com.Com.call_create_dxgi_rt(fp_rt, factory, back_surf, rt_props.view_of(), mut rt) < 0i32 || rt == 0u64 {
+        close_d2d(mut out)
+        return out
+    }
+    out.rt = rt
+
+    out.shade_brush = create_brush(rt, theme.shade)
+    out.sel_brush = create_brush(rt, theme.selection)
+    out.sel_shadow_brush = create_brush(rt, theme.selection_shadow)
+    out.crosshair_brush = create_brush(rt, theme.crosshair)
+    out.bar_bmp = create_sprite_bmp(rt, out.bar_w, out.bar_h)
+    out.loupe_bmp = create_sprite_bmp(rt, out.loupe_w, out.loupe_h)
+    out.chip_bmp = create_sprite_bmp(rt, out.chip_w, out.chip_h)
+
+    let desk_props = make_bmp_props(D2D1_ALPHA_MODE_IGNORE)
+    let fp_csb = biopsy.platform.com.vtable_slot(rt, 6u64)
+    let oi: u64 = 0u64
+    while oi < dxgi.outputs.len() {
+        let o = dxgi.outputs[oi]
+        if o.gpu_tex != 0u64 {
+            let s = biopsy.platform.com.query_interface(o.gpu_tex, surf_iid.view_of())
+            if s != 0u64 {
+                let bmp: u64 = 0u64
+                let hr = biopsy.platform.com.Com.call_create_shared_bitmap(fp_csb, rt, surf_iid.view_of(), s, desk_props.view_of(), mut bmp)
+                biopsy.platform.com.release(s)
+                if hr >= 0i32 && bmp != 0u64 {
+                    out.desktop_bmps.push(bmp)
+                    out.desktop_rects.push(o.rect)
+                }
+            }
+        }
+        oi += 1u64
+    }
+    out.width = bounds.width
+    out.height = bounds.height
+    out.hwnd = hwnd
+    out.ready = out.desktop_bmps.len() > 0u64 && out.bar_bmp != 0u64 && out.loupe_bmp != 0u64 && out.chip_bmp != 0u64 && out.shade_brush != 0u64
+    if !out.ready {
+        close_d2d(mut out)
+    }
+    out
+}
+
+pub fn upload_sprite(bmp: u64, pixels: [u8], w: i32, h: i32) needs { biopsy.platform.com.Com, std.Unsafe } {
+    if bmp == 0u64 || w <= 0i32 || h <= 0i32 {
+        return
+    }
+    let pitch = (w * 4i32).to_u32()
+    if pixels.len() < pitch.to_u64() * h.to_u64() {
+        return
+    }
+    let fp = biopsy.platform.com.vtable_slot(bmp, 10u64)
+    let _ = biopsy.platform.com.Com.call_copy_from_memory(fp, bmp, 0u64, pixels, pitch)
+}
+
+pub fn present_overlay(
+    d2d: D2dOverlay,
+    bounds: biopsy.core.geometry.PixelRect,
+    has_hole: bool,
+    hole: biopsy.core.geometry.PixelRect,
+    show_crosshair: bool,
+    cx: i32,
+    cy: i32,
+    bar_x: f32,
+    bar_y: f32,
+    bar_w: i32,
+    bar_h: i32,
+    show_loupe: bool,
+    lx: f32,
+    ly: f32,
+    lw: i32,
+    lh: i32,
+    show_chip: bool,
+    chx: f32,
+    chy: f32,
+    chw: i32,
+    chh: i32
+) -> bool needs { biopsy.platform.com.Com, std.Unsafe } {
+    if !d2d.ready {
+        return false
+    }
+    let rt = d2d.rt
+    let fp_begin = biopsy.platform.com.vtable_slot(rt, 48u64)
+    let fp_end = biopsy.platform.com.vtable_slot(rt, 49u64)
+    let fp_db = biopsy.platform.com.vtable_slot(rt, 26u64)
+    let fp_fr = biopsy.platform.com.vtable_slot(rt, 17u64)
+    let fp_dr = biopsy.platform.com.vtable_slot(rt, 16u64)
+    let fp_pres = biopsy.platform.com.vtable_slot(d2d.swapchain, 8u64)
+
+    biopsy.platform.com.Com.call_begin_draw(fp_begin, rt)
+
+    let i: u64 = 0u64
+    while i < d2d.desktop_bmps.len() {
+        let dr = d2d.desktop_rects[i]
+        let dst = make_rect_f(
+            (dr.left - bounds.left).to_f32(),
+            (dr.top - bounds.top).to_f32(),
+            (dr.left - bounds.left + dr.width).to_f32(),
+            (dr.top - bounds.top + dr.height).to_f32()
+        )
+        biopsy.platform.com.Com.call_draw_bitmap(fp_db, rt, d2d.desktop_bmps[i], dst.view_of(), 1.0f32, 0u32, 0u64)
+        i += 1u64
+    }
+
+    let full = make_rect_f(0.0f32, 0.0f32, bounds.width.to_f32(), bounds.height.to_f32())
+    biopsy.platform.com.Com.call_fill_rect(fp_fr, rt, full.view_of(), d2d.shade_brush)
+
+    if has_hole && hole.width > 0i32 && hole.height > 0i32 {
+        let j: u64 = 0u64
+        while j < d2d.desktop_bmps.len() {
+            let dr = d2d.desktop_rects[j]
+            match biopsy.core.geometry.rect_intersect(hole, dr) {
+                .Some(hit) => {
+                    let dst_h = make_rect_f(
+                        (hit.left - bounds.left).to_f32(),
+                        (hit.top - bounds.top).to_f32(),
+                        (hit.left - bounds.left + hit.width).to_f32(),
+                        (hit.top - bounds.top + hit.height).to_f32()
+                    )
+                    let src_h = make_rect_f(
+                        (hit.left - dr.left).to_f32(),
+                        (hit.top - dr.top).to_f32(),
+                        (hit.left - dr.left + hit.width).to_f32(),
+                        (hit.top - dr.top + hit.height).to_f32()
+                    )
+                    biopsy.platform.com.Com.call_draw_bitmap_src(fp_db, rt, d2d.desktop_bmps[j], dst_h.view_of(), 1.0f32, 0u32, src_h.view_of())
+                }
+                .None => {}
+            }
+            j += 1u64
+        }
+        let hl = (hole.left - bounds.left).to_f32()
+        let ht = (hole.top - bounds.top).to_f32()
+        let hr = hl + hole.width.to_f32()
+        let hb = ht + hole.height.to_f32()
+        let sh_rc = make_rect_f(hl - 1.0f32, ht - 1.0f32, hr + 1.0f32, hb + 1.0f32)
+        biopsy.platform.com.Com.call_draw_rect(fp_dr, rt, sh_rc.view_of(), d2d.sel_shadow_brush, 1.0f32, 0u64)
+        let fg_rc = make_rect_f(hl, ht, hr, hb)
+        biopsy.platform.com.Com.call_draw_rect(fp_dr, rt, fg_rc.view_of(), d2d.sel_brush, 1.5f32, 0u64)
+    }
+
+    if show_crosshair {
+        let fx = (cx - bounds.left).to_f32()
+        let fy = (cy - bounds.top).to_f32()
+        let ch_h = make_rect_f(0.0f32, fy, bounds.width.to_f32(), fy + 1.0f32)
+        let ch_v = make_rect_f(fx, 0.0f32, fx + 1.0f32, bounds.height.to_f32())
+        biopsy.platform.com.Com.call_fill_rect(fp_fr, rt, ch_h.view_of(), d2d.crosshair_brush)
+        biopsy.platform.com.Com.call_fill_rect(fp_fr, rt, ch_v.view_of(), d2d.crosshair_brush)
+    }
+
+    if bar_w > 0i32 && bar_h > 0i32 {
+        let bdst = make_rect_f(bar_x, bar_y, bar_x + bar_w.to_f32(), bar_y + bar_h.to_f32())
+        let bsrc = make_rect_f(0.0f32, 0.0f32, bar_w.to_f32(), bar_h.to_f32())
+        biopsy.platform.com.Com.call_draw_bitmap_src(fp_db, rt, d2d.bar_bmp, bdst.view_of(), 1.0f32, 0u32, bsrc.view_of())
+    }
+    if show_chip && chw > 0i32 && chh > 0i32 {
+        let cdst = make_rect_f(chx, chy, chx + chw.to_f32(), chy + chh.to_f32())
+        let csrc = make_rect_f(0.0f32, 0.0f32, chw.to_f32(), chh.to_f32())
+        biopsy.platform.com.Com.call_draw_bitmap_src(fp_db, rt, d2d.chip_bmp, cdst.view_of(), 1.0f32, 0u32, csrc.view_of())
+    }
+    if show_loupe && lw > 0i32 && lh > 0i32 {
+        let ldst = make_rect_f(lx, ly, lx + lw.to_f32(), ly + lh.to_f32())
+        let lsrc = make_rect_f(0.0f32, 0.0f32, lw.to_f32(), lh.to_f32())
+        biopsy.platform.com.Com.call_draw_bitmap_src(fp_db, rt, d2d.loupe_bmp, ldst.view_of(), 1.0f32, 0u32, lsrc.view_of())
+    }
+
+    let hr_end = biopsy.platform.com.Com.call_end_draw(fp_end, rt, 0u64, 0u64)
+    if hr_end < 0i32 {
+        return false
+    }
+    let hr_p = biopsy.platform.com.Com.call_present(fp_pres, d2d.swapchain, 0u32, 0u32)
+    hr_p >= 0i32
+}
