@@ -149,3 +149,35 @@ test "canvas_primitives_draw_expected_pixels" {
     // Inside the light glass pill, pixels must be bright.
     assert(c.pixels[center_off + 2u64] > 200u8)
 }
+
+test "annotation_stack_undo_redo_and_flatten" {
+    let stack = biopsy.core.annotate.new_stack()
+    biopsy.core.annotate.push_shape(mut stack, biopsy.core.annotate.Annotation {
+        kind: biopsy.core.annotate.ShapeKind.RectBox, r: 229u8, g: 72u8, b: 77u8,
+        x0: 10.0f32, y0: 10.0f32, x1: 50.0f32, y1: 40.0f32, xs: [], ys: []
+    })
+    biopsy.core.annotate.push_shape(mut stack, biopsy.core.annotate.Annotation {
+        kind: biopsy.core.annotate.ShapeKind.Arrow, r: 37u8, g: 99u8, b: 235u8,
+        x0: 5.0f32, y0: 5.0f32, x1: 60.0f32, y1: 55.0f32, xs: [], ys: []
+    })
+    assert(stack.items.len() == 2u64)
+    assert(biopsy.core.annotate.undo(mut stack))
+    assert(stack.items.len() == 1u64 && stack.undone.len() == 1u64)
+    assert(biopsy.core.annotate.redo(mut stack))
+    assert(stack.items.len() == 2u64 && stack.undone.len() == 0u64)
+
+    let c = biopsy.ui.canvas.new_canvas(80i32, 80i32)
+    biopsy.ui.canvas.clear_rgba(mut c, biopsy.core.palette.rgb(240u8, 240u8, 240u8, 1.0f32))
+    biopsy.core.annotate.flatten_onto(mut c, stack, 0.0f32, 0.0f32)
+    let edge_off = (10u64 * 80u64 + 30u64) * 4u64
+    assert(c.pixels[edge_off + 2u64] != 240u8 || c.pixels[edge_off] != 240u8)
+}
+
+test "card_hover_jitter_and_aspect_fit" {
+    assert(!biopsy.ui.card.cursor_moved_for_hover(100i32, 100i32, 102i32, 102i32))
+    assert(biopsy.ui.card.cursor_moved_for_hover(100i32, 100i32, 105i32, 100i32))
+    let wide = biopsy.ui.card.aspect_fit(1920i32, 1080i32, 248i32, 120i32)
+    assert(wide.width <= 248i32 && wide.height <= 120i32 && wide.left >= 0i32 && wide.top >= 0i32)
+    let tall = biopsy.ui.card.aspect_fit(400i32, 800i32, 248i32, 120i32)
+    assert(tall.height == 120i32 && tall.width == 60i32 && tall.left == 94i32)
+}

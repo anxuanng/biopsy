@@ -1,0 +1,407 @@
+namespace biopsy.ui.markup
+
+/// Interactive markup editor for inline `D` captures and standalone `biopsy edit <FILE>`.
+/// Floating glass toolbar: `pen [1]`, `arrow [2]`, `box [3]`, `marker [4]`, `hide [5]`,
+/// 5 color swatches, `undo [Z]`, `done [ENTER]`, `cancel [ESC]`.
+@derive(Copy)
+pub struct BarHit {
+    pub x: f32
+    pub y: f32
+    pub w: f32
+    pub h: f32
+    pub action: i32  // 0..4 shapes, 10..14 swatches, 20 undo, 21 done, 22 cancel
+}
+
+pub struct MarkupOutcome {
+    pub saved: bool
+    pub width: i32
+    pub height: i32
+    pub pixels: Vec<u8>
+}
+
+pub struct MarkupState {
+    pub img_w: i32
+    pub img_h: i32
+    pub base: Vec<u8>
+    pub stack: biopsy.core.annotate.AnnotationStack
+    pub active_kind: biopsy.core.annotate.ShapeKind
+    pub active_swatch: i32
+    pub drawing: bool
+    pub cur_x0: f32
+    pub cur_y0: f32
+    pub cur_x1: f32
+    pub cur_y1: f32
+    pub cur_xs: Vec<f32>
+    pub cur_ys: Vec<f32>
+    pub hits: Vec<BarHit>
+    pub theme: biopsy.core.palette.Palette
+    pub done: bool
+    pub saved: bool
+    pub win_w: i32
+    pub win_h: i32
+    pub img_x: i32
+    pub img_y: i32
+}
+
+fn shape_index(k: biopsy.core.annotate.ShapeKind) -> i32 {
+    match k {
+        biopsy.core.annotate.ShapeKind.Pen => 0i32
+        biopsy.core.annotate.ShapeKind.Arrow => 1i32
+        biopsy.core.annotate.ShapeKind.RectBox => 2i32
+        biopsy.core.annotate.ShapeKind.Marker => 3i32
+        biopsy.core.annotate.ShapeKind.Blur => 4i32
+    }
+}
+
+fn shape_label(idx: i32) -> str {
+    if idx == 0i32 { "pen" }
+    else if idx == 1i32 { "arrow" }
+    else if idx == 2i32 { "box" }
+    else if idx == 3i32 { "mark" }
+    else if idx == 4i32 { "hide" }
+    else if idx == 20i32 { "undo" }
+    else if idx == 21i32 { "done" }
+    else { "cancel" }
+}
+
+fn shape_key(idx: i32) -> str {
+    if idx == 0i32 { "1" }
+    else if idx == 1i32 { "2" }
+    else if idx == 2i32 { "3" }
+    else if idx == 3i32 { "4" }
+    else if idx == 4i32 { "5" }
+    else if idx == 20i32 { "Z" }
+    else if idx == 21i32 { "ENTER" }
+    else { "ESC" }
+}
+
+fn draw_markup_bar(mut st: MarkupState, mut c: biopsy.ui.canvas.Canvas, fp: biopsy.ui.dib_surface.FontPack) needs { biopsy.ui.dib_surface.GdiText, std.Unsafe } {
+    let p = st.theme
+    let inset = 5.0f32
+    let btn_h = 28.0f32
+    let kbd_h = 18.0f32
+    let kbd_r = 5.0f32
+    let gap = 4.0f32
+    let pad_l = 9.0f32
+    let pad_r = 7.0f32
+    let key_gap = 6.0f32
+    let swatch_d = 16.0f32
+
+    let bar_actions: Vec<i32> = [0i32, 1i32, 2i32, 3i32, 4i32, 20i32, 21i32, 22i32]
+    let btn_ws: Vec<f32> = []
+    let chip_ws: Vec<f32> = []
+    let label_ws: Vec<f32> = []
+    let bar_w = inset * 2.0f32 + 12.0f32 + 5.0f32 * (swatch_d + 6.0f32) + 12.0f32
+    let i: u64 = 0u64
+    while i < bar_actions.len() {
+        let act = bar_actions[i]
+        let (lw, _) = biopsy.ui.dib_surface.measure_text(fp, fp.ui_regular, shape_label(act))
+        let (kw, _) = biopsy.ui.dib_surface.measure_text(fp, fp.kbd, shape_key(act))
+        let cw = biopsy.core.toolbar.kbd_chip_width(kw.to_f32(), 1.0f32)
+        let bw = pad_l + lw.to_f32() + key_gap + cw + pad_r
+        btn_ws.push(bw)
+        chip_ws.push(cw)
+        label_ws.push(lw.to_f32())
+        bar_w += bw + gap
+        i += 1u64
+    }
+    let bar_h = btn_h + inset * 2.0f32
+    let bx0 = ((st.win_w.to_f32() - bar_w) * 0.5f32)
+    let by0 = (st.img_y + st.img_h + 12i32).to_f32()
+    if by0 + bar_h > st.win_h.to_f32() - 8.0f32 {
+        by0 = st.win_h.to_f32() - bar_h - 8.0f32
+    }
+
+    biopsy.ui.canvas.draw_glass_pill(mut c, bx0, by0, bar_w, bar_h, bar_h * 0.5f32, p, 1.0f32)
+    let hits: Vec<BarHit> = []
+    let bx = bx0 + inset
+    let by = by0 + inset
+    let idx: u64 = 0u64
+    while idx < 5u64 {
+        let act = bar_actions[idx]
+        let bw = btn_ws[idx]
+        let cw = chip_ws[idx]
+        let active = shape_index(st.active_kind) == act
+        if active {
+            biopsy.ui.canvas.fill_rounded_rect(mut c, bx, by, bw, btn_h, btn_h * 0.5f32, p.accent)
+        }
+        let fg = if active { p.accent_fg } else { p.text }
+        let dim = if active { p.accent_fg } else { p.text_dim }
+        let kf = if active { p.kbd_active_bg } else { p.surface_2 }
+        let kb = if active { p.kbd_active_border } else { p.rule }
+        biopsy.ui.dib_surface.draw_text(fp, mut c, fp.ui_regular, shape_label(act), (bx + pad_l).to_i32(), by.to_i32(), label_ws[idx].to_i32() + 6i32, btn_h.to_i32(), fg, false)
+        let kx = bx + bw - pad_r - cw
+        let ky = by + (btn_h - kbd_h) * 0.5f32
+        biopsy.ui.canvas.fill_rounded_rect(mut c, kx, ky, cw, kbd_h, kbd_r, kf)
+        biopsy.ui.canvas.stroke_rounded_rect(mut c, kx, ky, cw, kbd_h, kbd_r, 1.0f32, kb)
+        biopsy.ui.dib_surface.draw_text(fp, mut c, fp.kbd, shape_key(act), kx.to_i32(), ky.to_i32(), cw.to_i32(), kbd_h.to_i32(), dim, true)
+        hits.push(BarHit { x: bx, y: by, w: bw, h: btn_h, action: act })
+        bx += bw + gap
+        idx += 1u64
+    }
+
+    bx += 5.0f32
+    biopsy.ui.canvas.fill_rect(mut c, bx.to_i32(), (by0 + 10.0f32).to_i32(), 1i32, (bar_h - 20.0f32).to_i32(), p.rule)
+    bx += 7.0f32
+    let si: i32 = 0i32
+    while si < 5i32 {
+        let (sr, sg, sb) = biopsy.core.annotate.swatch_rgb(si)
+        let cx = bx + swatch_d * 0.5f32
+        let cy = by + btn_h * 0.5f32
+        if st.active_swatch == si {
+            biopsy.ui.canvas.draw_circle_ring(mut c, cx, cy, swatch_d * 0.5f32 + 2.0f32, 1.6f32, p.text)
+        }
+        biopsy.ui.canvas.draw_circle_fill(mut c, cx, cy, swatch_d * 0.5f32 - 1.0f32, biopsy.core.palette.rgb(sr, sg, sb, 1.0f32))
+        hits.push(BarHit { x: bx - 2.0f32, y: by, w: swatch_d + 4.0f32, h: btn_h, action: 10i32 + si })
+        bx += swatch_d + 6.0f32
+        si += 1i32
+    }
+    biopsy.ui.canvas.fill_rect(mut c, bx.to_i32(), (by0 + 10.0f32).to_i32(), 1i32, (bar_h - 20.0f32).to_i32(), p.rule)
+    bx += 7.0f32
+
+    let tail: u64 = 5u64
+    while tail < bar_actions.len() {
+        let act = bar_actions[tail]
+        let bw = btn_ws[tail]
+        let cw = chip_ws[tail]
+        let is_done = act == 21i32
+        if is_done {
+            biopsy.ui.canvas.fill_rounded_rect(mut c, bx, by, bw, btn_h, btn_h * 0.5f32, p.accent)
+        }
+        let fg = if is_done { p.accent_fg } else { p.text }
+        let dim = if is_done { p.accent_fg } else { p.text_dim }
+        let kf = if is_done { p.kbd_active_bg } else { p.surface_2 }
+        let kb = if is_done { p.kbd_active_border } else { p.rule }
+        biopsy.ui.dib_surface.draw_text(fp, mut c, fp.ui_regular, shape_label(act), (bx + pad_l).to_i32(), by.to_i32(), label_ws[tail].to_i32() + 6i32, btn_h.to_i32(), fg, false)
+        let kx = bx + bw - pad_r - cw
+        let ky = by + (btn_h - kbd_h) * 0.5f32
+        biopsy.ui.canvas.fill_rounded_rect(mut c, kx, ky, cw, kbd_h, kbd_r, kf)
+        biopsy.ui.canvas.stroke_rounded_rect(mut c, kx, ky, cw, kbd_h, kbd_r, 1.0f32, kb)
+        biopsy.ui.dib_surface.draw_text(fp, mut c, fp.kbd, shape_key(act), kx.to_i32(), ky.to_i32(), cw.to_i32(), kbd_h.to_i32(), dim, true)
+        hits.push(BarHit { x: bx, y: by, w: bw, h: btn_h, action: act })
+        bx += bw + gap
+        tail += 1u64
+    }
+    st.hits = move hits
+}
+
+fn current_preview_shape(st: MarkupState) -> biopsy.core.annotate.Annotation {
+    let (r, g, b) = biopsy.core.annotate.swatch_rgb(st.active_swatch)
+    let xs: Vec<f32> = []
+    let ys: Vec<f32> = []
+    let i: u64 = 0u64
+    while i < st.cur_xs.len() {
+        xs.push(st.cur_xs[i])
+        ys.push(st.cur_ys[i])
+        i += 1u64
+    }
+    biopsy.core.annotate.Annotation {
+        kind: st.active_kind, r: r, g: g, b: b,
+        x0: st.cur_x0, y0: st.cur_y0, x1: st.cur_x1, y1: st.cur_y1,
+        xs: move xs, ys: move ys
+    }
+}
+
+pub fn render_markup(mut st: MarkupState, mut c: biopsy.ui.canvas.Canvas, fp: biopsy.ui.dib_surface.FontPack) needs { biopsy.ui.dib_surface.GdiText, std.Unsafe } {
+    biopsy.ui.canvas.clear_rgba(mut c, st.theme.shade)
+    // Copy image centered inside canvas.
+    let stride_dst = c.width.to_u64() * 4u64
+    let stride_src = st.img_w.to_u64() * 4u64
+    let y: i32 = 0i32
+    while y < st.img_h {
+        let dst_off = (st.img_y + y).to_u64() * stride_dst + st.img_x.to_u64() * 4u64
+        let src_off = y.to_u64() * stride_src
+        std.Vec.copy_from_slice(mut c.pixels, dst_off, st.base.view_of(), src_off, stride_src)
+        y += 1i32
+    }
+    biopsy.core.annotate.flatten_onto(mut c, st.stack, st.img_x.to_f32(), st.img_y.to_f32())
+    if st.drawing {
+        let tmp = current_preview_shape(st)
+        biopsy.core.annotate.draw_annotation(mut c, tmp, st.img_x.to_f32(), st.img_y.to_f32())
+    }
+    biopsy.ui.canvas.stroke_rect(mut c, st.img_x - 1i32, st.img_y - 1i32, st.img_w + 2i32, st.img_h + 2i32, 1i32, st.theme.selection)
+    draw_markup_bar(mut st, mut c, fp)
+}
+
+fn apply_action(mut st: MarkupState, act: i32) {
+    if act == 0i32 { st.active_kind = biopsy.core.annotate.ShapeKind.Pen }
+    else if act == 1i32 { st.active_kind = biopsy.core.annotate.ShapeKind.Arrow }
+    else if act == 2i32 { st.active_kind = biopsy.core.annotate.ShapeKind.RectBox }
+    else if act == 3i32 { st.active_kind = biopsy.core.annotate.ShapeKind.Marker }
+    else if act == 4i32 { st.active_kind = biopsy.core.annotate.ShapeKind.Blur }
+    else if act >= 10i32 && act <= 14i32 { st.active_swatch = act - 10i32 }
+    else if act == 20i32 { let _ = biopsy.core.annotate.undo(mut st.stack) }
+    else if act == 21i32 { st.saved = true; st.done = true }
+    else if act == 22i32 { st.saved = false; st.done = true }
+}
+
+pub fn run_markup(img_w: i32, img_h: i32, move base: Vec<u8>, fp: biopsy.ui.dib_surface.FontPack) -> MarkupOutcome needs { biopsy.platform.win32.Win32, biopsy.platform.win32_ui.WinUi, biopsy.ui.dib_surface.GdiText, std.Unsafe } {
+    let win_w = std.num.max(img_w + 48i32, 760i32)
+    let win_h = std.num.max(img_h + 92i32, 320i32)
+    let mon = biopsy.platform.win32.virtual_screen()
+    let win_x = mon.left + std.num.max((mon.width - win_w) / 2i32, 0i32)
+    let win_y = mon.top + std.num.max((mon.height - win_h) / 2i32, 0i32)
+
+    biopsy.platform.win32_ui.register_class("biopsy.markup", biopsy.platform.win32_ui.CS_HREDRAW | biopsy.platform.win32_ui.CS_VREDRAW)
+    let cls_w = biopsy.platform.win32.utf16_nul("biopsy.markup")
+    let title_w = biopsy.platform.win32.utf16_nul("biopsy markup")
+    let hinst = biopsy.platform.win32_ui.WinUi.get_module_handle_w(0u64)
+    let hwnd = biopsy.platform.win32_ui.WinUi.create_window_ex_w(
+        biopsy.platform.win32_ui.WS_EX_TOPMOST | biopsy.platform.win32_ui.WS_EX_TOOLWINDOW,
+        cls_w.view_of(), title_w.view_of(), biopsy.platform.win32_ui.WS_POPUP,
+        win_x, win_y, win_w, win_h, 0u64, 0u64, hinst, 0u64
+    )
+    if hwnd == 0u64 {
+        return MarkupOutcome { saved: false, width: img_w, height: img_h, pixels: move base }
+    }
+    defer { let _ = biopsy.platform.win32_ui.WinUi.destroy_window(hwnd) }
+    biopsy.platform.win32.disable_dwm_transitions(hwnd)
+
+    let st = MarkupState {
+        img_w: img_w, img_h: img_h, base: move base,
+        stack: biopsy.core.annotate.new_stack(),
+        active_kind: biopsy.core.annotate.ShapeKind.Arrow,
+        active_swatch: 0i32, drawing: false,
+        cur_x0: 0.0f32, cur_y0: 0.0f32, cur_x1: 0.0f32, cur_y1: 0.0f32,
+        cur_xs: [], cur_ys: [], hits: [],
+        theme: biopsy.core.palette.for_mode(biopsy.platform.win32.system_theme_mode()),
+        done: false, saved: false,
+        win_w: win_w, win_h: win_h,
+        img_x: (win_w - img_w) / 2i32, img_y: 20i32
+    }
+    let surf = biopsy.ui.dib_surface.create_surface(win_w, win_h)
+    defer { biopsy.ui.dib_surface.free_surface(mut surf) }
+    let c = biopsy.ui.canvas.new_canvas(win_w, win_h)
+    let slot_mem = biopsy.platform.win32_ui.WinUi.global_alloc(0x0040u32, 600u64)
+    defer { biopsy.platform.win32_ui.free_mem(slot_mem) }
+    let slot = biopsy.platform.win32_ui.empty_slot()
+    slot.mem_dc = surf.dc; slot.width = win_w; slot.height = win_h; slot.cursor_kind = 1i32
+    if slot_mem != 0u64 {
+        std.ffi.MutPtr.write<biopsy.platform.win32_ui.WindowSlot>(std.ffi.MutPtr.from_raw<biopsy.platform.win32_ui.WindowSlot>(slot_mem), slot)
+        let _ = biopsy.platform.win32_ui.WinUi.set_window_long_ptr_w(hwnd, biopsy.platform.win32_ui.GWLP_USERDATA, slot_mem.to_i64())
+    }
+    render_markup(mut st, mut c, fp)
+    biopsy.ui.dib_surface.upload_canvas(surf, c)
+    let _ = biopsy.platform.win32_ui.WinUi.show_window(hwnd, biopsy.platform.win32_ui.SW_SHOW)
+    let _ = biopsy.platform.win32_ui.WinUi.set_foreground_window(hwnd)
+    biopsy.platform.win32_ui.blit_to_window(hwnd, surf.dc, win_w, win_h)
+
+    let msg = Vec.filled<u8>(48u64, 0u8)
+    while !st.done {
+        if biopsy.platform.win32_ui.WinUi.get_message_w(mut msg.slice_mut(0u64, 48u64), 0u64, 0u32, 0u32) <= 0i32 { break }
+        let mid = biopsy.platform.win32.read_u32_le(msg.view_of(), 8u64)
+        let wp = biopsy.platform.win32.read_u32_le(msg.view_of(), 16u64)
+        let lp = biopsy.platform.win32.read_i32_le(msg.view_of(), 24u64)
+        let dirty = false
+        if mid == biopsy.platform.win32_ui.WM_LBUTTONDOWN {
+            let mx = (lp & 0xFFFFi32).to_u16().to_i16().to_i32().to_f32()
+            let my = ((lp >> 16i32) & 0xFFFFi32).to_u16().to_i16().to_i32().to_f32()
+            let hit = -1i32
+            let hi: u64 = 0u64
+            while hi < st.hits.len() {
+                let h = st.hits[hi]
+                if mx >= h.x && mx < h.x + h.w && my >= h.y && my < h.y + h.h { hit = h.action; break }
+                hi += 1u64
+            }
+            if hit >= 0i32 {
+                apply_action(mut st, hit)
+                dirty = true
+            } else {
+                let lx = mx - st.img_x.to_f32()
+                let ly = my - st.img_y.to_f32()
+                if lx >= 0.0f32 && ly >= 0.0f32 && lx < img_w.to_f32() && ly < img_h.to_f32() {
+                    st.drawing = true
+                    st.cur_x0 = lx; st.cur_y0 = ly; st.cur_x1 = lx; st.cur_y1 = ly
+                    st.cur_xs = [lx]; st.cur_ys = [ly]
+                    let _ = biopsy.platform.win32_ui.WinUi.set_capture(hwnd)
+                }
+            }
+        } else if mid == biopsy.platform.win32_ui.WM_MOUSEMOVE && st.drawing {
+            let lx = std.num.clamp((lp & 0xFFFFi32).to_u16().to_i16().to_i32().to_f32() - st.img_x.to_f32(), 0.0f32, img_w.to_f32())
+            let ly = std.num.clamp(((lp >> 16i32) & 0xFFFFi32).to_u16().to_i16().to_i32().to_f32() - st.img_y.to_f32(), 0.0f32, img_h.to_f32())
+            st.cur_x1 = lx; st.cur_y1 = ly
+            st.cur_xs.push(lx); st.cur_ys.push(ly)
+            dirty = true
+        } else if mid == biopsy.platform.win32_ui.WM_LBUTTONUP && st.drawing {
+            let _ = biopsy.platform.win32_ui.WinUi.release_capture()
+            st.drawing = false
+            let shape = current_preview_shape(st)
+            biopsy.core.annotate.push_shape(mut st.stack, move shape)
+            dirty = true
+        } else if mid == biopsy.platform.win32_ui.WM_KEYDOWN {
+            if wp == biopsy.platform.win32_ui.VK_ESCAPE { st.saved = false; st.done = true }
+            else if wp == biopsy.platform.win32_ui.VK_RETURN { st.saved = true; st.done = true }
+            else if wp == 49u32 { apply_action(mut st, 0i32); dirty = true }
+            else if wp == 50u32 { apply_action(mut st, 1i32); dirty = true }
+            else if wp == 51u32 { apply_action(mut st, 2i32); dirty = true }
+            else if wp == 52u32 { apply_action(mut st, 3i32); dirty = true }
+            else if wp == 53u32 { apply_action(mut st, 4i32); dirty = true }
+            else if wp == 90u32 { let _ = biopsy.core.annotate.undo(mut st.stack); dirty = true }
+            else if wp == 89u32 { let _ = biopsy.core.annotate.redo(mut st.stack); dirty = true }
+        } else if mid == biopsy.platform.win32_ui.WM_APP_CLOSE {
+            st.done = true
+        } else {
+            let _ = biopsy.platform.win32_ui.WinUi.translate_message(msg.view_of())
+            let _ = biopsy.platform.win32_ui.WinUi.dispatch_message_w(msg.view_of())
+        }
+        if dirty && !st.done {
+            render_markup(mut st, mut c, fp)
+            biopsy.ui.dib_surface.upload_canvas(surf, c)
+            biopsy.platform.win32_ui.blit_to_window(hwnd, surf.dc, win_w, win_h)
+        }
+    }
+
+    let flat = biopsy.ui.canvas.new_canvas(img_w, img_h)
+    biopsy.ui.canvas.copy_full(mut flat, st.base.view_of())
+    biopsy.core.annotate.flatten_onto(mut flat, st.stack, 0.0f32, 0.0f32)
+    MarkupOutcome { saved: st.saved, width: img_w, height: img_h, pixels: move flat.pixels }
+}
+
+pub fn render_markup_preview(fp: biopsy.ui.dib_surface.FontPack) -> (i32, i32, Vec<u8>) needs { biopsy.ui.dib_surface.GdiText, std.Unsafe } {
+    let iw = 560i32
+    let ih = 340i32
+    let base = Vec.filled<u8>(iw.to_u64() * ih.to_u64() * 4u64, 0u8)
+    let y: i32 = 0i32
+    while y < ih {
+        let x: i32 = 0i32
+        while x < iw {
+            let off = (y.to_u64() * iw.to_u64() + x.to_u64()) * 4u64
+            let checker = ((x / 20i32) + (y / 20i32)) % 2i32 == 0i32
+            let v: u8 = if checker { 238u8 } else { 226u8 }
+            base[off] = v; base[off + 1u64] = v; base[off + 2u64] = (v - 4u8); base[off + 3u64] = 255u8
+            x += 1i32
+        }
+        y += 1i32
+    }
+    let stack = biopsy.core.annotate.new_stack()
+    biopsy.core.annotate.push_shape(mut stack, biopsy.core.annotate.Annotation {
+        kind: biopsy.core.annotate.ShapeKind.RectBox, r: 0x25u8, g: 0x63u8, b: 0xEBu8,
+        x0: 70.0f32, y0: 60.0f32, x1: 270.0f32, y1: 185.0f32, xs: [], ys: []
+    })
+    biopsy.core.annotate.push_shape(mut stack, biopsy.core.annotate.Annotation {
+        kind: biopsy.core.annotate.ShapeKind.Arrow, r: 0xE5u8, g: 0x48u8, b: 0x4Du8,
+        x0: 420.0f32, y0: 250.0f32, x1: 276.0f32, y1: 138.0f32, xs: [], ys: []
+    })
+    biopsy.core.annotate.push_shape(mut stack, biopsy.core.annotate.Annotation {
+        kind: biopsy.core.annotate.ShapeKind.Marker, r: 0xF5u8, g: 0x9Eu8, b: 0x0Bu8,
+        x0: 0.0f32, y0: 0.0f32, x1: 0.0f32, y1: 0.0f32,
+        xs: [90.0f32, 240.0f32], ys: [240.0f32, 240.0f32]
+    })
+    biopsy.core.annotate.push_shape(mut stack, biopsy.core.annotate.Annotation {
+        kind: biopsy.core.annotate.ShapeKind.Blur, r: 0u8, g: 0u8, b: 0u8,
+        x0: 320.0f32, y0: 60.0f32, x1: 500.0f32, y1: 120.0f32, xs: [], ys: []
+    })
+    let win_w = 760i32
+    let win_h = 440i32
+    let st = MarkupState {
+        img_w: iw, img_h: ih, base: move base, stack: move stack,
+        active_kind: biopsy.core.annotate.ShapeKind.Arrow, active_swatch: 0i32, drawing: false,
+        cur_x0: 0.0f32, cur_y0: 0.0f32, cur_x1: 0.0f32, cur_y1: 0.0f32,
+        cur_xs: [], cur_ys: [], hits: [],
+        theme: biopsy.core.palette.light(), done: false, saved: false,
+        win_w: win_w, win_h: win_h, img_x: (win_w - iw) / 2i32, img_y: 22i32
+    }
+    let c = biopsy.ui.canvas.new_canvas(win_w, win_h)
+    render_markup(mut st, mut c, fp)
+    (win_w, win_h, move c.pixels)
+}

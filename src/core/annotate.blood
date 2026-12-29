@@ -1,0 +1,154 @@
+namespace biopsy.core.annotate
+
+/// Pure-Blood annotation model with undo/redo stacks and BGRA rasterization.
+@derive(Copy, Eq)
+pub enum ShapeKind {
+    Pen
+    Arrow
+    RectBox
+    Marker
+    Blur
+}
+
+pub struct Annotation {
+    pub kind: ShapeKind
+    pub r: u8
+    pub g: u8
+    pub b: u8
+    pub x0: f32
+    pub y0: f32
+    pub x1: f32
+    pub y1: f32
+    pub xs: Vec<f32>
+    pub ys: Vec<f32>
+}
+
+pub struct AnnotationStack {
+    pub items: Vec<Annotation>
+    pub undone: Vec<Annotation>
+}
+
+pub fn new_stack() -> AnnotationStack {
+    AnnotationStack { items: [], undone: [] }
+}
+
+pub fn push_shape(mut stack: AnnotationStack, move shape: Annotation) {
+    stack.items.push(move shape)
+    stack.undone = []
+}
+
+pub fn undo(mut stack: AnnotationStack) -> bool {
+    let n = stack.items.len()
+    if n == 0u64 {
+        return false
+    }
+    let last: Option<Annotation> = try { std.Vec.pop(mut stack.items)? }
+    match move last {
+        .Some(item) => {
+            stack.undone.push(move item)
+            true
+        }
+        .None => false
+    }
+}
+
+pub fn redo(mut stack: AnnotationStack) -> bool {
+    let n = stack.undone.len()
+    if n == 0u64 {
+        return false
+    }
+    let last: Option<Annotation> = try { std.Vec.pop(mut stack.undone)? }
+    match move last {
+        .Some(item) => {
+            stack.items.push(move item)
+            true
+        }
+        .None => false
+    }
+}
+
+/// 5 high-contrast markup swatch colours (red, amber, green, blue, white/ink).
+pub fn swatch_rgb(index: i32) -> (u8, u8, u8) {
+    if index == 0i32 { (0xE5u8, 0x48u8, 0x4Du8) }
+    else if index == 1i32 { (0xF5u8, 0x9Eu8, 0x0Bu8) }
+    else if index == 2i32 { (0x2Eu8, 0x7Du8, 0x4Fu8) }
+    else if index == 3i32 { (0x25u8, 0x63u8, 0xEBu8) }
+    else { (0x18u8, 0x18u8, 0x1Bu8) }
+}
+
+fn draw_blur_box(mut c: biopsy.ui.canvas.Canvas, x0: f32, y0: f32, x1: f32, y1: f32) {
+    let left = std.num.max(std.num.min(x0, x1).to_i32(), 0i32)
+    let top = std.num.max(std.num.min(y0, y1).to_i32(), 0i32)
+    let right = std.num.min(std.num.max(x0, x1).to_i32(), c.width)
+    let bottom = std.num.min(std.num.max(y0, y1).to_i32(), c.height)
+    let bw = right - left
+    let bh = bottom - top
+    if bw < 2i32 || bh < 2i32 {
+        return
+    }
+    let crop = biopsy.core.image_ops.crop_bgra(c.pixels.view_of(), c.width.to_u64(), left.to_u64(), top.to_u64(), bw.to_u64(), bh.to_u64())
+    let blurred = biopsy.core.image_ops.pixelate_bgra(crop.view_of(), bw.to_u64(), bh.to_u64())
+    let stride = c.width.to_u64() * 4u64
+    let row_bytes = bw.to_u64() * 4u64
+    let ry: i32 = 0i32
+    while ry < bh {
+        let dst_off = (top + ry).to_u64() * stride + left.to_u64() * 4u64
+        let src_off = ry.to_u64() * row_bytes
+        std.Vec.copy_from_slice(mut c.pixels, dst_off, blurred.view_of(), src_off, row_bytes)
+        ry += 1i32
+    }
+}
+
+pub fn draw_annotation(mut c: biopsy.ui.canvas.Canvas, s: Annotation, ox: f32, oy: f32) {
+    match s.kind {
+        ShapeKind.Pen => {
+            let col = biopsy.core.palette.rgb(s.r, s.g, s.b, 1.0f32)
+            let xs: Vec<f32> = []
+            let ys: Vec<f32> = []
+            let i: u64 = 0u64
+            while i < s.xs.len() {
+                xs.push(s.xs[i] + ox)
+                ys.push(s.ys[i] + oy)
+                i += 1u64
+            }
+            biopsy.ui.canvas.draw_polyline_aa(mut c, xs.view_of(), ys.view_of(), 2.8f32, col)
+        }
+        ShapeKind.Marker => {
+            let col = biopsy.core.palette.rgb(s.r, s.g, s.b, 0.36f32)
+            let xs: Vec<f32> = []
+            let ys: Vec<f32> = []
+            let i: u64 = 0u64
+            while i < s.xs.len() {
+                xs.push(s.xs[i] + ox)
+                ys.push(s.ys[i] + oy)
+                i += 1u64
+            }
+            biopsy.ui.canvas.draw_polyline_aa(mut c, xs.view_of(), ys.view_of(), 14.0f32, col)
+        }
+        ShapeKind.Arrow => {
+            let col = biopsy.core.palette.rgb(s.r, s.g, s.b, 1.0f32)
+            biopsy.ui.canvas.draw_arrow_aa(mut c, s.x0 + ox, s.y0 + oy, s.x1 + ox, s.y1 + oy, 3.0f32, col)
+        }
+        ShapeKind.RectBox => {
+            let col = biopsy.core.palette.rgb(s.r, s.g, s.b, 1.0f32)
+            let x = std.num.min(s.x0, s.x1) + ox
+            let y = std.num.min(s.y0, s.y1) + oy
+            let dx = s.x1 - s.x0
+            let dy = s.y1 - s.y0
+            let w = if dx < 0.0f32 { -dx } else { dx }
+            let h = if dy < 0.0f32 { -dy } else { dy }
+            biopsy.ui.canvas.stroke_rounded_rect(mut c, x, y, w, h, 3.0f32, 2.5f32, col)
+        }
+        ShapeKind.Blur => {
+            draw_blur_box(mut c, s.x0 + ox, s.y0 + oy, s.x1 + ox, s.y1 + oy)
+        }
+    }
+}
+
+pub fn flatten_onto(mut c: biopsy.ui.canvas.Canvas, stack: AnnotationStack, ox: f32, oy: f32) {
+    let i: u64 = 0u64
+    while i < stack.items.len() {
+        draw_annotation(mut c, stack.items[i], ox, oy)
+        i += 1u64
+    }
+}

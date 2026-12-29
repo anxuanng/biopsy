@@ -176,6 +176,12 @@ pub fn disable_dwm_transitions(hwnd: u64) needs { Win32 } {
     let _ = Win32.dwm_set_attr(hwnd, DWMWA_TRANSITIONS_FORCEDISABLED, val.view_of(), 4u32)
 }
 
+/// Applies native Windows 11 rounded corners and OS drop shadow (`DWMWCP_ROUND = 2`).
+pub fn enable_dwm_rounded_corners(hwnd: u64) needs { Win32 } {
+    let val: Vec<u8> = [2u8, 0u8, 0u8, 0u8]
+    let _ = Win32.dwm_set_attr(hwnd, 33u32, val.view_of(), 4u32)
+}
+
 pub fn dwm_flush() needs { Win32 } {
     let _ = Win32.dwm_flush()
 }

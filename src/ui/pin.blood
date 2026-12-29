@@ -1,0 +1,124 @@
+namespace biopsy.ui.pin
+
+/// Frameless topmost pinned screenshot window.
+/// Drag to move, scroll wheel zooms (`0.25x`..`4.0x`), `Ctrl+wheel` adjusts opacity,
+/// `Ctrl+C` copies to clipboard, `Esc` or double-click closes.
+pub fn run_pin(img_w: i32, img_h: i32, pixels: [u8]) needs { biopsy.platform.win32.Win32, biopsy.platform.win32_ui.WinUi, biopsy.ui.dib_surface.GdiText, std.Unsafe } {
+    if img_w <= 0i32 || img_h <= 0i32 {
+        return
+    }
+    biopsy.platform.win32_ui.register_class("biopsy.pin", biopsy.platform.win32_ui.CS_HREDRAW | biopsy.platform.win32_ui.CS_VREDRAW | biopsy.platform.win32_ui.CS_DBLCLKS)
+    let cls_w = biopsy.platform.win32.utf16_nul("biopsy.pin")
+    let title_w = biopsy.platform.win32.utf16_nul("biopsy pin")
+    let hinst = biopsy.platform.win32_ui.WinUi.get_module_handle_w(0u64)
+    let mon = biopsy.platform.win32.list_monitors()[0u64].rect
+    let scale = 1.0f32
+    let alpha: u8 = 255u8
+    let win_w = img_w
+    let win_h = img_h
+    let win_x = mon.left + std.num.max((mon.width - win_w) / 2i32, 0i32)
+    let win_y = mon.top + std.num.max((mon.height - win_h) / 2i32, 0i32)
+
+    let hwnd = biopsy.platform.win32_ui.WinUi.create_window_ex_w(
+        biopsy.platform.win32_ui.WS_EX_TOPMOST | biopsy.platform.win32_ui.WS_EX_TOOLWINDOW | biopsy.platform.win32_ui.WS_EX_LAYERED,
+        cls_w.view_of(), title_w.view_of(), biopsy.platform.win32_ui.WS_POPUP,
+        win_x, win_y, win_w, win_h, 0u64, 0u64, hinst, 0u64
+    )
+    if hwnd == 0u64 {
+        return
+    }
+    defer { let _ = biopsy.platform.win32_ui.WinUi.destroy_window(hwnd) }
+    biopsy.platform.win32.disable_dwm_transitions(hwnd)
+    let _ = biopsy.platform.win32_ui.WinUi.set_layered_attr(hwnd, 0u32, alpha, biopsy.platform.win32_ui.LWA_ALPHA)
+
+    let surf = biopsy.ui.dib_surface.create_surface(win_w, win_h)
+    let c = biopsy.ui.canvas.new_canvas(win_w, win_h)
+    biopsy.ui.canvas.copy_full(mut c, pixels)
+    biopsy.ui.canvas.stroke_rect(mut c, 0i32, 0i32, win_w, win_h, 1i32, biopsy.core.palette.light().rule)
+    biopsy.ui.dib_surface.upload_canvas(surf, c)
+
+    let slot_mem = biopsy.platform.win32_ui.WinUi.global_alloc(0x0040u32, 600u64)
+    defer { biopsy.platform.win32_ui.free_mem(slot_mem) }
+    let slot = biopsy.platform.win32_ui.empty_slot()
+    slot.mem_dc = surf.dc; slot.width = win_w; slot.height = win_h; slot.cursor_kind = 2i32
+    if slot_mem != 0u64 {
+        std.ffi.MutPtr.write<biopsy.platform.win32_ui.WindowSlot>(std.ffi.MutPtr.from_raw<biopsy.platform.win32_ui.WindowSlot>(slot_mem), slot)
+        let _ = biopsy.platform.win32_ui.WinUi.set_window_long_ptr_w(hwnd, biopsy.platform.win32_ui.GWLP_USERDATA, slot_mem.to_i64())
+    }
+    let _ = biopsy.platform.win32_ui.WinUi.show_window(hwnd, biopsy.platform.win32_ui.SW_SHOW)
+    biopsy.platform.win32_ui.blit_to_window(hwnd, surf.dc, win_w, win_h)
+
+    let dragging = false
+    let drag_ox = 0i32
+    let drag_oy = 0i32
+    let done = false
+    let msg = Vec.filled<u8>(48u64, 0u8)
+    while !done {
+        if biopsy.platform.win32_ui.WinUi.get_message_w(mut msg.slice_mut(0u64, 48u64), 0u64, 0u32, 0u32) <= 0i32 { break }
+        let mid = biopsy.platform.win32.read_u32_le(msg.view_of(), 8u64)
+        let wp = biopsy.platform.win32.read_u32_le(msg.view_of(), 16u64)
+        if mid == biopsy.platform.win32_ui.WM_LBUTTONDOWN {
+            let (cx, cy) = biopsy.platform.win32_ui.cursor_pos()
+            drag_ox = cx - win_x; drag_oy = cy - win_y
+            dragging = true
+            let _ = biopsy.platform.win32_ui.WinUi.set_capture(hwnd)
+        } else if mid == biopsy.platform.win32_ui.WM_MOUSEMOVE && dragging {
+            let (cx, cy) = biopsy.platform.win32_ui.cursor_pos()
+            win_x = cx - drag_ox; win_y = cy - drag_oy
+            let _ = biopsy.platform.win32_ui.WinUi.set_window_pos(hwnd, biopsy.platform.win32_ui.HWND_TOPMOST, win_x, win_y, 0i32, 0i32, biopsy.platform.win32_ui.SWP_NOSIZE | biopsy.platform.win32_ui.SWP_NOACTIVATE)
+        } else if mid == biopsy.platform.win32_ui.WM_LBUTTONUP && dragging {
+            dragging = false
+            let _ = biopsy.platform.win32_ui.WinUi.release_capture()
+        } else if mid == biopsy.platform.win32_ui.WM_LBUTTONDBLCLK || mid == biopsy.platform.win32_ui.WM_APP_CLOSE {
+            done = true
+        } else if mid == biopsy.platform.win32_ui.WM_KEYDOWN {
+            if wp == biopsy.platform.win32_ui.VK_ESCAPE {
+                done = true
+            } else if wp == 67u32 && biopsy.platform.win32_ui.WinUi.get_key_state(biopsy.platform.win32_ui.VK_CONTROL) < 0i16 {
+                let dib = biopsy.core.image_ops.build_dib_bgra(pixels, img_w.to_u32(), img_h.to_u32())
+                let _ = biopsy.platform.win32.copy_dib_to_clipboard(dib.view_of())
+            }
+        } else if mid == biopsy.platform.win32_ui.WM_MOUSEWHEEL {
+            let delta = ((wp >> 16u32) & 0xFFFFu32).to_u16().to_i16().to_i32()
+            let ctrl = biopsy.platform.win32_ui.WinUi.get_key_state(biopsy.platform.win32_ui.VK_CONTROL) < 0i16
+            if ctrl {
+                let na = alpha.to_i32() + (if delta > 0i32 { 20i32 } else { -20i32 })
+                alpha = std.num.clamp(na, 60i32, 255i32).to_u8()
+                let _ = biopsy.platform.win32_ui.WinUi.set_layered_attr(hwnd, 0u32, alpha, biopsy.platform.win32_ui.LWA_ALPHA)
+            } else {
+                scale = std.num.clamp(scale + (if delta > 0i32 { 0.12f32 } else { -0.12f32 }), 0.25f32, 4.0f32)
+                win_w = std.num.max((img_w.to_f32() * scale).to_i32(), 40i32)
+                win_h = std.num.max((img_h.to_f32() * scale).to_i32(), 40i32)
+                biopsy.ui.dib_surface.free_surface(mut surf)
+                surf = biopsy.ui.dib_surface.create_surface(win_w, win_h)
+                let scaled = biopsy.ui.canvas.new_canvas(win_w, win_h)
+                let py: i32 = 0i32
+                while py < win_h {
+                    let sy = (py * img_h) / win_h
+                    let px: i32 = 0i32
+                    while px < win_w {
+                        let sx = (px * img_w) / win_w
+                        let off = (sy.to_u64() * img_w.to_u64() + sx.to_u64()) * 4u64
+                        let d = (py.to_u64() * win_w.to_u64() + px.to_u64()) * 4u64
+                        scaled.pixels[d] = pixels[off]; scaled.pixels[d + 1u64] = pixels[off + 1u64]
+                        scaled.pixels[d + 2u64] = pixels[off + 2u64]; scaled.pixels[d + 3u64] = 255u8
+                        px += 1i32
+                    }
+                    py += 1i32
+                }
+                biopsy.ui.canvas.stroke_rect(mut scaled, 0i32, 0i32, win_w, win_h, 1i32, biopsy.core.palette.light().rule)
+                biopsy.ui.dib_surface.upload_canvas(surf, scaled)
+                slot.mem_dc = surf.dc; slot.width = win_w; slot.height = win_h
+                if slot_mem != 0u64 {
+                    std.ffi.MutPtr.write<biopsy.platform.win32_ui.WindowSlot>(std.ffi.MutPtr.from_raw<biopsy.platform.win32_ui.WindowSlot>(slot_mem), slot)
+                }
+                let _ = biopsy.platform.win32_ui.WinUi.set_window_pos(hwnd, biopsy.platform.win32_ui.HWND_TOPMOST, win_x, win_y, win_w, win_h, biopsy.platform.win32_ui.SWP_NOACTIVATE)
+                biopsy.platform.win32_ui.blit_to_window(hwnd, surf.dc, win_w, win_h)
+            }
+        } else {
+            let _ = biopsy.platform.win32_ui.WinUi.translate_message(msg.view_of())
+            let _ = biopsy.platform.win32_ui.WinUi.dispatch_message_w(msg.view_of())
+        }
+    }
+    biopsy.ui.dib_surface.free_surface(mut surf)
+}
