@@ -1,0 +1,179 @@
+namespace biopsy.core.image_ops
+
+/// Converts BGRA pixels into tightly packed RGBA with alpha forced to `255` (opaque).
+pub fn bgra_to_rgba(bgra: [u8], mut rgba: Vec<u8>) {
+    let n = std.num.min(bgra.len(), rgba.len())
+    let i: u64 = 0u64
+    while i + 3u64 < n {
+        rgba[i] = bgra[i + 2u64]
+        rgba[i + 1u64] = bgra[i + 1u64]
+        rgba[i + 2u64] = bgra[i]
+        rgba[i + 3u64] = 255u8
+        i += 4u64
+    }
+}
+
+/// Forces every pixel's alpha byte in a BGRA buffer to `255` (opaque).
+pub fn force_opaque_bgra(mut bgra: Vec<u8>) {
+    let n = bgra.len()
+    let i: u64 = 3u64
+    while i < n {
+        bgra[i] = 255u8
+        i += 4u64
+    }
+}
+
+/// Extracts a sub-rectangle from a tightly packed BGRA image.
+pub fn crop_bgra(src: [u8], src_w: u64, left: u64, top: u64, w: u64, h: u64) -> Vec<u8> {
+    let out_len = w * h * 4u64
+    let out = Vec.filled<u8>(out_len, 0u8)
+    let src_stride = src_w * 4u64
+    let row_bytes = w * 4u64
+    let row: u64 = 0u64
+    while row < h {
+        let src_off = (top + row) * src_stride + left * 4u64
+        let dst_off = row * row_bytes
+        std.Vec.copy_from_slice(mut out, dst_off, src, src_off, row_bytes)
+        row += 1u64
+    }
+    out
+}
+
+fn set_u16_le(mut out: Vec<u8>, off: u64, v: u16) {
+    out[off] = (v & 0xFFu16).to_u8()
+    out[off + 1u64] = ((v >> 8u16) & 0xFFu16).to_u8()
+}
+
+fn set_u32_le(mut out: Vec<u8>, off: u64, v: u32) {
+    out[off] = (v & 0xFFu32).to_u8()
+    out[off + 1u64] = ((v >> 8u32) & 0xFFu32).to_u8()
+    out[off + 2u64] = ((v >> 16u32) & 0xFFu32).to_u8()
+    out[off + 3u64] = ((v >> 24u32) & 0xFFu32).to_u8()
+}
+
+@overflow(wrap)
+fn set_i32_le(mut out: Vec<u8>, off: u64, v: i32) {
+    set_u32_le(mut out, off, v.to_u32())
+}
+
+/// Builds a Windows `CF_DIB` payload: 40-byte top-down `BITMAPINFOHEADER` followed by BGRA pixels.
+pub fn build_dib_bgra(bgra: [u8], w: u32, h: u32) -> Vec<u8> {
+    let pixel_bytes = w.to_u64() * h.to_u64() * 4u64
+    let out = Vec.filled<u8>(40u64 + pixel_bytes, 0u8)
+    let neg_h: i32 = -(h.to_i32())
+    // BITMAPINFOHEADER (40 bytes)
+    set_u32_le(mut out, 0u64, 40u32)
+    set_i32_le(mut out, 4u64, w.to_i32())
+    set_i32_le(mut out, 8u64, neg_h)
+    set_u16_le(mut out, 12u64, 1u16)
+    set_u16_le(mut out, 14u64, 32u16)
+    set_u32_le(mut out, 16u64, 0u32)
+    set_u32_le(mut out, 20u64, pixel_bytes.to_u32())
+    let copy_n = std.num.min(pixel_bytes, bgra.len())
+    std.Vec.copy_from_slice(mut out, 40u64, bgra, 0u64, copy_n)
+    out
+}
+
+/// Applies block pixelation (privacy blur) matching `oh-snap`'s block sizing rule.
+pub fn pixelate_bgra(src: [u8], w: u64, h: u64) -> Vec<u8> {
+    let out = Vec.filled<u8>(w * h * 4u64, 0u8)
+    let block = std.num.max(std.num.min(w, h) / 60u64, 8u64)
+    let block_top: u64 = 0u64
+    while block_top < h {
+        let bottom = std.num.min(block_top + block, h)
+        let block_left: u64 = 0u64
+        while block_left < w {
+            let right = std.num.min(block_left + block, w)
+            let sum_b: u32 = 0u32
+            let sum_g: u32 = 0u32
+            let sum_r: u32 = 0u32
+            let count = ((bottom - block_top) * (right - block_left)).to_u32()
+            let row = block_top
+            while row < bottom {
+                let col = block_left
+                while col < right {
+                    let off = (row * w + col) * 4u64
+                    sum_b += src[off].to_u32()
+                    sum_g += src[off + 1u64].to_u32()
+                    sum_r += src[off + 2u64].to_u32()
+                    col += 1u64
+                }
+                row += 1u64
+            }
+            let avg_b = (sum_b / count).to_u8()
+            let avg_g = (sum_g / count).to_u8()
+            let avg_r = (sum_r / count).to_u8()
+            let row2 = block_top
+            while row2 < bottom {
+                let col2 = block_left
+                while col2 < right {
+                    let off = (row2 * w + col2) * 4u64
+                    out[off] = avg_b
+                    out[off + 1u64] = avg_g
+                    out[off + 2u64] = avg_r
+                    out[off + 3u64] = src[off + 3u64]
+                    col2 += 1u64
+                }
+                row2 += 1u64
+            }
+            block_left += block
+        }
+        block_top += block
+    }
+    out
+}
+
+/// Clears pixels outside the polygon `(px, py)` (even-odd ray-cast) for freeform snips.
+pub fn keep_inside_polygon(mut bgra: Vec<u8>, w: u64, h: u64, px: [f32], py: [f32]) {
+    let n = std.num.min(px.len(), py.len())
+    if n < 3u64 {
+        return
+    }
+    let y: u64 = 0u64
+    while y < h {
+        let fy = y.to_f32() + 0.5f32
+        let x: u64 = 0u64
+        while x < w {
+            let fx = x.to_f32() + 0.5f32
+            let inside = false
+            let i: u64 = 0u64
+            let j: u64 = n - 1u64
+            while i < n {
+                let yi = py[i]
+                let yj = py[j]
+                let crosses = (yi > fy) != (yj > fy)
+                if crosses {
+                    let ix = (px[j] - px[i]) * (fy - yi) / (yj - yi) + px[i]
+                    if fx < ix {
+                        inside = !inside
+                    }
+                }
+                j = i
+                i += 1u64
+            }
+            if !inside {
+                let off = (y * w + x) * 4u64
+                bgra[off] = 0u8
+                bgra[off + 1u64] = 0u8
+                bgra[off + 2u64] = 0u8
+                bgra[off + 3u64] = 0u8
+            }
+            x += 1u64
+        }
+        y += 1u64
+    }
+}
+
+pub fn encode_png_from_bgra(bgra: [u8], w: u32, h: u32) -> Vec<u8> fails { image.Error } {
+    let rgba = Vec.filled<u8>(w.to_u64() * h.to_u64() * 4u64, 0u8)
+    bgra_to_rgba(bgra, mut rgba)
+    let img = image.Image { w: w, h: h, pixels: move rgba }
+    image.png_encode(img)?
+}
+
+pub fn encode_jpeg_from_bgra(bgra: [u8], w: u32, h: u32, quality: u32) -> Vec<u8> fails { image.Error } {
+    let rgba = Vec.filled<u8>(w.to_u64() * h.to_u64() * 4u64, 0u8)
+    bgra_to_rgba(bgra, mut rgba)
+    let img = image.Image { w: w, h: h, pixels: move rgba }
+    image.jpeg_encode(img, quality)?
+}

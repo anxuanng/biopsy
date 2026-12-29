@@ -1,0 +1,105 @@
+namespace biopsy.core.palette
+
+@derive(Copy, Eq)
+pub enum ThemeMode {
+    Light
+    Dark
+}
+
+@derive(Copy)
+pub struct Rgba {
+    pub red: f32
+    pub green: f32
+    pub blue: f32
+    pub alpha: f32
+}
+
+pub fn rgb(r: u8, g: u8, b: u8, a: f32) -> Rgba {
+    Rgba {
+        red: r.to_f32() / 255.0f32
+        green: g.to_f32() / 255.0f32
+        blue: b.to_f32() / 255.0f32
+        alpha: a
+    }
+}
+
+@derive(Copy)
+pub struct Palette {
+    pub ink: Rgba
+    pub surface: Rgba
+    pub ink_panel: Rgba
+    pub text: Rgba
+    pub text_dim: Rgba
+    pub rule: Rgba
+    pub glass_ring: Rgba
+    pub hover: Rgba
+    pub surface_2: Rgba
+    pub accent: Rgba
+    pub accent_fg: Rgba
+    pub accent_soft: Rgba
+    pub kbd_active_bg: Rgba
+    pub kbd_active_border: Rgba
+    pub selection: Rgba
+    pub selection_shadow: Rgba
+    pub shade: Rgba
+    pub crosshair: Rgba
+    pub ok: Rgba
+    pub failure: Rgba
+}
+
+pub fn light() -> Palette {
+    Palette {
+        ink: rgb(0xFFu8, 0xFFu8, 0xFFu8, 1.0f32)
+        surface: rgb(0xFFu8, 0xFFu8, 0xFFu8, 1.0f32)
+        ink_panel: rgb(0xFFu8, 0xFFu8, 0xFFu8, 0.88f32)
+        text: rgb(0x0Du8, 0x0Du8, 0x0Du8, 1.0f32)
+        text_dim: rgb(0x0Du8, 0x0Du8, 0x0Du8, 0.60f32)
+        rule: rgb(0x0Du8, 0x0Du8, 0x0Du8, 0.12f32)
+        glass_ring: rgb(0x0Du8, 0x0Du8, 0x0Du8, 0.08f32)
+        hover: rgb(0x0Du8, 0x0Du8, 0x0Du8, 0.06f32)
+        surface_2: rgb(0x0Du8, 0x0Du8, 0x0Du8, 0.04f32)
+        accent: rgb(0x18u8, 0x18u8, 0x18u8, 1.0f32)
+        accent_fg: rgb(0xFFu8, 0xFFu8, 0xFFu8, 1.0f32)
+        accent_soft: rgb(0x0Du8, 0x0Du8, 0x0Du8, 0.10f32)
+        kbd_active_bg: rgb(0xFFu8, 0xFFu8, 0xFFu8, 0.16f32)
+        kbd_active_border: rgb(0xFFu8, 0xFFu8, 0xFFu8, 0.28f32)
+        selection: rgb(0xFFu8, 0xFFu8, 0xFFu8, 0.96f32)
+        selection_shadow: rgb(0x0Du8, 0x0Du8, 0x0Du8, 0.38f32)
+        shade: rgb(0x11u8, 0x11u8, 0x14u8, 0.54f32)
+        crosshair: rgb(0xFFu8, 0xFFu8, 0xFFu8, 0.38f32)
+        ok: rgb(0x2Eu8, 0x7Du8, 0x4Fu8, 1.0f32)
+        failure: rgb(0xC0u8, 0x39u8, 0x2Bu8, 1.0f32)
+    }
+}
+
+pub fn dark() -> Palette {
+    Palette {
+        ink: rgb(0x11u8, 0x11u8, 0x14u8, 1.0f32)
+        surface: rgb(0x18u8, 0x18u8, 0x1Cu8, 1.0f32)
+        ink_panel: rgb(0x18u8, 0x18u8, 0x1Cu8, 0.84f32)
+        text: rgb(0xFFu8, 0xFFu8, 0xFFu8, 1.0f32)
+        text_dim: rgb(0xFFu8, 0xFFu8, 0xFFu8, 0.64f32)
+        rule: rgb(0xFFu8, 0xFFu8, 0xFFu8, 0.16f32)
+        glass_ring: rgb(0x00u8, 0x00u8, 0x00u8, 0.36f32)
+        hover: rgb(0xFFu8, 0xFFu8, 0xFFu8, 0.09f32)
+        surface_2: rgb(0xFFu8, 0xFFu8, 0xFFu8, 0.05f32)
+        accent: rgb(0xFFu8, 0xFFu8, 0xFFu8, 1.0f32)
+        accent_fg: rgb(0x0Du8, 0x0Du8, 0x0Du8, 1.0f32)
+        accent_soft: rgb(0xFFu8, 0xFFu8, 0xFFu8, 0.16f32)
+        kbd_active_bg: rgb(0x0Du8, 0x0Du8, 0x0Du8, 0.10f32)
+        kbd_active_border: rgb(0x0Du8, 0x0Du8, 0x0Du8, 0.22f32)
+        selection: rgb(0xFFu8, 0xFFu8, 0xFFu8, 0.96f32)
+        selection_shadow: rgb(0x0Du8, 0x0Du8, 0x0Du8, 0.38f32)
+        shade: rgb(0x11u8, 0x11u8, 0x14u8, 0.54f32)
+        crosshair: rgb(0xFFu8, 0xFFu8, 0xFFu8, 0.38f32)
+        ok: rgb(0x5Fu8, 0xC4u8, 0x8Au8, 1.0f32)
+        failure: rgb(0xEEu8, 0x7Au8, 0x6Cu8, 1.0f32)
+    }
+}
+
+pub fn for_mode(mode: ThemeMode) -> Palette {
+    match mode {
+        ThemeMode.Light => light()
+        ThemeMode.Dark => dark()
+    }
+}

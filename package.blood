@@ -1,0 +1,42 @@
+Package {
+    name: "biopsy"
+    version: "0.1.0"
+    entry: "biopsy.main.main"
+    deps: [
+        Dep { name: "image", source: .Blood }
+    ]
+    windows: Windows {
+        icon: "assets/biopsy.ico"
+        product: "biopsy"
+        description: "Fast screen snips written in Blood"
+    }
+    ffi: Ffi {
+        symbols: [
+            "SetProcessDpiAwarenessContext",
+            "GetSystemMetrics",
+            "EnumDisplayDevicesA",
+            "EnumDisplaySettingsA",
+            "GetDC",
+            "ReleaseDC",
+            "OpenClipboard",
+            "CloseClipboard",
+            "EmptyClipboard",
+            "SetClipboardData",
+            "CreateCompatibleDC",
+            "DeleteDC",
+            "CreateCompatibleBitmap",
+            "SelectObject",
+            "DeleteObject",
+            "BitBlt",
+            "GetDIBits",
+            "GlobalAlloc",
+            "GlobalLock",
+            "GlobalUnlock",
+            "GlobalFree",
+            "RtlMoveMemory"
+        ]
+        windows: Link {
+            libs: ["user32", "gdi32", "kernel32"]
+        }
+    }
+}

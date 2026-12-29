@@ -1,0 +1,11 @@
+.blood/
+target/
+out/
+*.exe
+*.pdb
+*.obj
+*.lib
+*.exp
+*.tmp
+*.png
+!assets/*.png

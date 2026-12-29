@@ -1,0 +1,264 @@
+namespace biopsy.platform.win32
+
+/// Exact Win32 `BITMAPINFOHEADER` layout (40 bytes).
+@repr(C)
+@derive(Copy)
+pub struct BitmapInfoHeader {
+    pub bi_size: u32
+    pub bi_width: i32
+    pub bi_height: i32
+    pub bi_planes: u16
+    pub bi_bit_count: u16
+    pub bi_compression: u32
+    pub bi_size_image: u32
+    pub bi_x_pels_per_meter: i32
+    pub bi_y_pels_per_meter: i32
+    pub bi_clr_used: u32
+    pub bi_clr_important: u32
+}
+
+@derive(Copy, Eq)
+pub struct MonitorInfo {
+    pub index: u32
+    pub rect: biopsy.core.geometry.PixelRect
+    pub primary: bool
+}
+
+extern service Win32 {
+    fn set_dpi_awareness(ctx: i64) -> i32 = "SetProcessDpiAwarenessContext"
+    fn get_system_metrics(index: i32) -> i32 = "GetSystemMetrics"
+    fn enum_display_devices_a(@ptr device: Option<[u8]>, dev_num: u32, @ptr mut display_device: [u8], flags: u32) -> i32 = "EnumDisplayDevicesA"
+    fn enum_display_settings_a(@ptr device_name: [u8], mode_num: u32, @ptr mut dev_mode: [u8]) -> i32 = "EnumDisplaySettingsA"
+    fn get_dc(hwnd: u64) -> u64 = "GetDC"
+    fn release_dc(hwnd: u64, hdc: u64) -> i32 = "ReleaseDC"
+    fn open_clipboard(hwnd: u64) -> i32 = "OpenClipboard"
+    fn close_clipboard() -> i32 = "CloseClipboard"
+    fn empty_clipboard() -> i32 = "EmptyClipboard"
+    fn set_clipboard_data(format: u32, hmem: u64) -> u64 = "SetClipboardData"
+    fn create_compatible_dc(hdc: u64) -> u64 = "CreateCompatibleDC"
+    fn delete_dc(hdc: u64) -> i32 = "DeleteDC"
+    fn create_compatible_bitmap(hdc: u64, w: i32, h: i32) -> u64 = "CreateCompatibleBitmap"
+    fn select_object(hdc: u64, obj: u64) -> u64 = "SelectObject"
+    fn delete_object(obj: u64) -> i32 = "DeleteObject"
+    fn bit_blt(hdc_dst: u64, x_dst: i32, y_dst: i32, w: i32, h: i32, hdc_src: u64, x_src: i32, y_src: i32, rop: u32) -> i32 = "BitBlt"
+    fn get_di_bits(hdc: u64, hbmp: u64, start: u32, lines: u32, @ptr mut bits: [u8], mut bmi: BitmapInfoHeader, usage: u32) -> i32 = "GetDIBits"
+    fn global_alloc(flags: u32, bytes: u64) -> u64 = "GlobalAlloc"
+    fn global_lock(hmem: u64) -> Option<std.ffi.MutPtr<u8>> = "GlobalLock"
+    fn global_unlock(hmem: u64) -> i32 = "GlobalUnlock"
+    fn global_free(hmem: u64) -> u64 = "GlobalFree"
+    fn rtl_move_memory(dst: std.ffi.MutPtr<u8>, @ptr src: [u8], len: u64) = "RtlMoveMemory"
+}
+
+const DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2: i64 = -4i64
+const SM_CXSCREEN: i32 = 0i32
+const SM_CYSCREEN: i32 = 1i32
+const SM_XVIRTUALSCREEN: i32 = 76i32
+const SM_YVIRTUALSCREEN: i32 = 77i32
+const SM_CXVIRTUALSCREEN: i32 = 78i32
+const SM_CYVIRTUALSCREEN: i32 = 79i32
+const DISPLAY_DEVICE_ATTACHED_TO_DESKTOP: u32 = 1u32
+const DISPLAY_DEVICE_PRIMARY_DEVICE: u32 = 4u32
+const ENUM_CURRENT_SETTINGS: u32 = 0xFFFFFFFFu32
+const SRCCOPY_CAPTUREBLT: u32 = 0x40CC0020u32
+const GMEM_MOVEABLE: u32 = 0x0002u32
+const CF_DIB: u32 = 8u32
+
+// Verified against Windows SDK headers:
+// DISPLAY_DEVICEA: size 424, cb=0, DeviceName=4..36, StateFlags=164
+// DEVMODEA: size 156, dmSize=36, dmPosition=(44,48), dmPelsWidth=108, dmPelsHeight=112
+const DISPLAY_DEVICEA_SIZE: u64 = 424u64
+const DEVMODEA_SIZE: u64 = 156u64
+
+fn read_u16_le(bytes: [u8], off: u64) -> u16 {
+    bytes[off].to_u16() | (bytes[off + 1u64].to_u16() << 8u16)
+}
+
+fn write_u16_le(mut bytes: Vec<u8>, off: u64, v: u16) {
+    bytes[off] = (v & 0xFFu16).to_u8()
+    bytes[off + 1u64] = ((v >> 8u16) & 0xFFu16).to_u8()
+}
+
+fn read_u32_le(bytes: [u8], off: u64) -> u32 {
+    bytes[off].to_u32()
+        | (bytes[off + 1u64].to_u32() << 8u32)
+        | (bytes[off + 2u64].to_u32() << 16u32)
+        | (bytes[off + 3u64].to_u32() << 24u32)
+}
+
+fn write_u32_le(mut bytes: Vec<u8>, off: u64, v: u32) {
+    bytes[off] = (v & 0xFFu32).to_u8()
+    bytes[off + 1u64] = ((v >> 8u32) & 0xFFu32).to_u8()
+    bytes[off + 2u64] = ((v >> 16u32) & 0xFFu32).to_u8()
+    bytes[off + 3u64] = ((v >> 24u32) & 0xFFu32).to_u8()
+}
+
+@overflow(wrap)
+fn read_i32_le(bytes: [u8], off: u64) -> i32 {
+    read_u32_le(bytes, off).to_i32()
+}
+
+pub fn init_dpi() needs { Win32 } {
+    let _ = Win32.set_dpi_awareness(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)
+}
+
+pub fn virtual_screen() -> biopsy.core.geometry.PixelRect needs { Win32 } {
+    let x = Win32.get_system_metrics(SM_XVIRTUALSCREEN)
+    let y = Win32.get_system_metrics(SM_YVIRTUALSCREEN)
+    let w = Win32.get_system_metrics(SM_CXVIRTUALSCREEN)
+    let h = Win32.get_system_metrics(SM_CYVIRTUALSCREEN)
+    biopsy.core.geometry.PixelRect { left: x, top: y, width: w, height: h }
+}
+
+pub fn list_monitors() -> Vec<MonitorInfo> needs { Win32 } {
+    let monitors: Vec<MonitorInfo> = []
+    let dev = Vec.filled<u8>(DISPLAY_DEVICEA_SIZE, 0u8)
+    let dm = Vec.filled<u8>(DEVMODEA_SIZE, 0u8)
+    let dev_idx: u32 = 0u32
+    while dev_idx < 64u32 {
+        let i: u64 = 0u64
+        while i < DISPLAY_DEVICEA_SIZE {
+            dev[i] = 0u8
+            i += 1u64
+        }
+        write_u32_le(mut dev, 0u64, DISPLAY_DEVICEA_SIZE.to_u32())
+        let ok = Win32.enum_display_devices_a(.None, dev_idx, mut dev.slice_mut(0u64, DISPLAY_DEVICEA_SIZE), 0u32)
+        if ok == 0i32 {
+            break
+        }
+        let state_flags = read_u32_le(dev.view_of(), 164u64)
+        if (state_flags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP) != 0u32 {
+            let j: u64 = 0u64
+            while j < DEVMODEA_SIZE {
+                dm[j] = 0u8
+                j += 1u64
+            }
+            write_u16_le(mut dm, 36u64, DEVMODEA_SIZE.to_u16())
+            let name_slice = dev.view_of()[4u64..36u64]
+            let got = Win32.enum_display_settings_a(name_slice, ENUM_CURRENT_SETTINGS, mut dm.slice_mut(0u64, DEVMODEA_SIZE))
+            if got != 0i32 {
+                let x = read_i32_le(dm.view_of(), 44u64)
+                let y = read_i32_le(dm.view_of(), 48u64)
+                let w = read_u32_le(dm.view_of(), 108u64).to_i32()
+                let h = read_u32_le(dm.view_of(), 112u64).to_i32()
+                if w > 0i32 && h > 0i32 {
+                    let is_primary = (state_flags & DISPLAY_DEVICE_PRIMARY_DEVICE) != 0u32
+                    monitors.push(MonitorInfo {
+                        index: monitors.len().to_u32()
+                        rect: biopsy.core.geometry.PixelRect { left: x, top: y, width: w, height: h }
+                        primary: is_primary
+                    })
+                }
+            }
+        }
+        dev_idx += 1u32
+    }
+    if monitors.len() == 0u64 {
+        let w = Win32.get_system_metrics(SM_CXSCREEN)
+        let h = Win32.get_system_metrics(SM_CYSCREEN)
+        monitors.push(MonitorInfo {
+            index: 0u32
+            rect: biopsy.core.geometry.PixelRect { left: 0i32, top: 0i32, width: w, height: h }
+            primary: true
+        })
+    }
+    monitors
+}
+
+/// Captures live desktop pixels inside `rect` as tightly packed top-down BGRA (alpha forced to `0xFF`).
+pub fn capture_rect(rect: biopsy.core.geometry.PixelRect) -> Vec<u8> needs { Win32 } fails { std.sys.IoError } {
+    if rect.width <= 0i32 || rect.height <= 0i32 {
+        fail std.sys.IoError { kind: std.sys.IoKind.Invalid, path: "capture rectangle must have positive dimensions" }
+    }
+    let screen_dc = Win32.get_dc(0u64)
+    if screen_dc == 0u64 {
+        fail std.sys.IoError { kind: std.sys.IoKind.Other { code: 1i32 }, path: "GetDC failed" }
+    }
+    defer { let _ = Win32.release_dc(0u64, screen_dc) }
+
+    let mem_dc = Win32.create_compatible_dc(screen_dc)
+    if mem_dc == 0u64 {
+        fail std.sys.IoError { kind: std.sys.IoKind.Other { code: 2i32 }, path: "CreateCompatibleDC failed" }
+    }
+    defer { let _ = Win32.delete_dc(mem_dc) }
+
+    let bmp = Win32.create_compatible_bitmap(screen_dc, rect.width, rect.height)
+    if bmp == 0u64 {
+        fail std.sys.IoError { kind: std.sys.IoKind.Other { code: 3i32 }, path: "CreateCompatibleBitmap failed" }
+    }
+    defer { let _ = Win32.delete_object(bmp) }
+
+    let prev = Win32.select_object(mem_dc, bmp)
+    defer { let _ = Win32.select_object(mem_dc, prev) }
+
+    let blt_ok = Win32.bit_blt(
+        mem_dc,
+        0i32,
+        0i32,
+        rect.width,
+        rect.height,
+        screen_dc,
+        rect.left,
+        rect.top,
+        SRCCOPY_CAPTUREBLT
+    )
+    if blt_ok == 0i32 {
+        fail std.sys.IoError { kind: std.sys.IoKind.Other { code: 4i32 }, path: "BitBlt failed" }
+    }
+
+    let pixel_bytes = rect.width.to_u64() * rect.height.to_u64() * 4u64
+    let bgra = Vec.filled<u8>(pixel_bytes, 0u8)
+    let bmi = BitmapInfoHeader {
+        bi_size: 40u32
+        bi_width: rect.width
+        bi_height: -rect.height
+        bi_planes: 1u16
+        bi_bit_count: 32u16
+        bi_compression: 0u32
+        bi_size_image: pixel_bytes.to_u32()
+        bi_x_pels_per_meter: 0i32
+        bi_y_pels_per_meter: 0i32
+        bi_clr_used: 0u32
+        bi_clr_important: 0u32
+    }
+    let lines = Win32.get_di_bits(mem_dc, bmp, 0u32, rect.height.to_u32(), mut bgra.slice_mut(0u64, pixel_bytes), mut bmi, 0u32)
+    if lines == 0i32 {
+        fail std.sys.IoError { kind: std.sys.IoKind.Other { code: 5i32 }, path: "GetDIBits failed" }
+    }
+    biopsy.core.image_ops.force_opaque_bgra(mut bgra)
+    bgra
+}
+
+/// Copies a `CF_DIB` byte buffer (40-byte `BITMAPINFOHEADER` + BGRA pixels) onto the Windows clipboard.
+pub fn copy_dib_to_clipboard(dib: [u8]) -> bool needs { Win32 } {
+    if dib.len() < 40u64 {
+        return false
+    }
+    if Win32.open_clipboard(0u64) == 0i32 {
+        return false
+    }
+    defer { let _ = Win32.close_clipboard() }
+    if Win32.empty_clipboard() == 0i32 {
+        return false
+    }
+    let hmem = Win32.global_alloc(GMEM_MOVEABLE, dib.len())
+    if hmem == 0u64 {
+        return false
+    }
+    let locked = Win32.global_lock(hmem)
+    match locked {
+        .None => {
+            let _ = Win32.global_free(hmem)
+            return false
+        }
+        .Some(ptr) => {
+            Win32.rtl_move_memory(ptr, dib, dib.len())
+            let _ = Win32.global_unlock(hmem)
+        }
+    }
+    let placed = Win32.set_clipboard_data(CF_DIB, hmem)
+    if placed == 0u64 {
+        let _ = Win32.global_free(hmem)
+        return false
+    }
+    true
+}

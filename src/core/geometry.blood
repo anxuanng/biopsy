@@ -1,0 +1,82 @@
+namespace biopsy.core.geometry
+
+@derive(Copy, Eq)
+pub struct PixelRect {
+    pub left: i32
+    pub top: i32
+    pub width: i32
+    pub height: i32
+}
+
+pub fn rect_from_edges(x1: i32, y1: i32, x2: i32, y2: i32) -> PixelRect {
+    let left = std.num.min(x1, x2)
+    let top = std.num.min(y1, y2)
+    let right = std.num.max(x1, x2)
+    let bottom = std.num.max(y1, y2)
+    PixelRect { left: left, top: top, width: right - left, height: bottom - top }
+}
+
+pub fn rect_right(r: PixelRect) -> i32 {
+    r.left + r.width
+}
+
+pub fn rect_bottom(r: PixelRect) -> i32 {
+    r.top + r.height
+}
+
+pub fn rect_is_empty(r: PixelRect) -> bool {
+    r.width <= 0i32 || r.height <= 0i32
+}
+
+pub fn rect_contains(r: PixelRect, x: i32, y: i32) -> bool {
+    x >= r.left && x < r.left + r.width && y >= r.top && y < r.top + r.height
+}
+
+pub fn rect_intersect(a: PixelRect, b: PixelRect) -> Option<PixelRect> {
+    let left = std.num.max(a.left, b.left)
+    let top = std.num.max(a.top, b.top)
+    let right = std.num.min(a.left + a.width, b.left + b.width)
+    let bottom = std.num.min(a.top + a.height, b.top + b.height)
+    if right > left && bottom > top {
+        .Some(PixelRect { left: left, top: top, width: right - left, height: bottom - top })
+    } else {
+        .None
+    }
+}
+
+/// Computes a drag selection rectangle; when `square` is true, locks to a 1:1 square
+/// preserving the drag direction across all four quadrants.
+pub fn constrained_drag_rect(start_x: i32, start_y: i32, cursor_x: i32, cursor_y: i32, square: bool) -> PixelRect {
+    if !square {
+        return rect_from_edges(start_x, start_y, cursor_x, cursor_y)
+    }
+    let dx = cursor_x - start_x
+    let dy = cursor_y - start_y
+    let abs_dx = if dx < 0i32 { -dx } else { dx }
+    let abs_dy = if dy < 0i32 { -dy } else { dy }
+    let side = std.num.max(abs_dx, abs_dy)
+    let end_x = if dx < 0i32 { start_x - side } else { start_x + side }
+    let end_y = if dy < 0i32 { start_y - side } else { start_y + side }
+    rect_from_edges(start_x, start_y, end_x, end_y)
+}
+
+/// Returns the smallest rectangle enclosing all parallel coordinate pairs `(xs[i], ys[i])`.
+pub fn bounds_of(xs: [i32], ys: [i32]) -> Option<PixelRect> {
+    let n = std.num.min(xs.len(), ys.len())
+    if n == 0u64 {
+        return .None
+    }
+    let min_x = xs[0u64]
+    let max_x = xs[0u64]
+    let min_y = ys[0u64]
+    let max_y = ys[0u64]
+    let i: u64 = 1u64
+    while i < n {
+        if xs[i] < min_x { min_x = xs[i] }
+        if xs[i] > max_x { max_x = xs[i] }
+        if ys[i] < min_y { min_y = ys[i] }
+        if ys[i] > max_y { max_y = ys[i] }
+        i += 1u64
+    }
+    .Some(PixelRect { left: min_x, top: min_y, width: max_x - min_x, height: max_y - min_y })
+}

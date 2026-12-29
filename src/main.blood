@@ -1,0 +1,287 @@
+namespace biopsy.main
+
+const VERSION: str = "0.1.0"
+
+const HELP: str = "biopsy - fast screen snips in 100% Blood\n\nusage\n  biopsy --version | -V\n  biopsy --help | -h | help\n  biopsy screens [--json]\n  biopsy capture [--screen N | --rect X,Y,W,H] [--out FILE] [--format png|jpg]\n                    [--no-clipboard] [--no-save] [--json]\n  biopsy bench [ROUNDS]\n"
+
+fn write_out(text: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out(std.bytes.of_str(text).view_of())?
+}
+
+fn fmt_ns_as_ms(ns: u64) -> str {
+    let whole = ns / 1000000u64
+    let frac = (ns % 1000000u64) / 1000u64
+    let frac_s = "$frac"
+    while std.text.len(frac_s) < 3u64 {
+        frac_s = "0$frac_s"
+    }
+    "$whole.$frac_s"
+}
+
+fn json_escape(s: str) -> str {
+    let out = std.text.with_capacity(std.text.len(s) + 4u64)
+    std.text.push_byte(mut out, 34u8)
+    let n = std.text.len(s)
+    let i: u64 = 0u64
+    while i < n {
+        let b = std.text.byte(s, i)
+        if b == 34u8 {
+            std.text.push(mut out, "\\\"")
+        } else if b == 92u8 {
+            std.text.push(mut out, "\\\\")
+        } else if b == 10u8 {
+            std.text.push(mut out, "\\n")
+        } else if b == 13u8 {
+            std.text.push(mut out, "\\r")
+        } else if b == 9u8 {
+            std.text.push(mut out, "\\t")
+        } else {
+            let start = i
+            while i < n {
+                let c = std.text.byte(s, i)
+                if c == 34u8 || c == 92u8 || c == 10u8 || c == 13u8 || c == 9u8 {
+                    break
+                }
+                i += 1u64
+            }
+            std.text.push(mut out, s[start..i])
+            continue
+        }
+        i += 1u64
+    }
+    std.text.push_byte(mut out, 34u8)
+    out
+}
+
+fn parse_rect(text: str) -> biopsy.core.geometry.PixelRect fails { std.Malformed, std.Overflow } {
+    let parts: Vec<str> = []
+    let n = std.text.len(text)
+    let start: u64 = 0u64
+    let i: u64 = 0u64
+    while i <= n {
+        if i == n || std.text.byte(text, i) == 44u8 {
+            let piece = std.text.trim(text[start..i])
+            parts.push(piece)
+            start = i + 1u64
+        }
+        i += 1u64
+    }
+    if parts.len() != 4u64 {
+        fail std.Malformed { at: 0u64 }
+    }
+    let x = std.num.parse_i32(parts[0u64])?
+    let y = std.num.parse_i32(parts[1u64])?
+    let w = std.num.parse_i32(parts[2u64])?
+    let h = std.num.parse_i32(parts[3u64])?
+    if w <= 0i32 || h <= 0i32 {
+        fail std.Malformed { at: 0u64 }
+    }
+    biopsy.core.geometry.PixelRect { left: x, top: y, width: w, height: h }
+}
+
+fn cmd_screens(args: [str]) needs { std.sys.Stdio, biopsy.platform.win32.Win32 } fails { std.sys.IoError } {
+    let as_json = false
+    let i: u64 = 0u64
+    while i < args.len() {
+        if args[i] == "--json" {
+            as_json = true
+        }
+        i += 1u64
+    }
+    let monitors = biopsy.platform.win32.list_monitors()
+    if as_json {
+        let out = std.text.with_capacity(128u64)
+        std.text.push(mut out, "{\"ok\":true,\"screens\":[")
+        let j: u64 = 0u64
+        while j < monitors.len() {
+            if j > 0u64 {
+                std.text.push(mut out, ",")
+            }
+            let m = monitors[j]
+            let r = m.rect
+            let entry = "{\"index\":${m.index},\"x\":${r.left},\"y\":${r.top},\"width\":${r.width},\"height\":${r.height},\"primary\":${m.primary}}"
+            std.text.push(mut out, entry)
+            j += 1u64
+        }
+        std.text.push(mut out, "]}\n")
+        write_out(out)?
+    } else {
+        let j: u64 = 0u64
+        while j < monitors.len() {
+            let m = monitors[j]
+            let r = m.rect
+            let prim = if m.primary { " (primary)" } else { "" }
+            write_out("screen ${m.index}: ${r.left},${r.top},${r.width}x${r.height}$prim\n")?
+            j += 1u64
+        }
+    }
+}
+
+fn cmd_capture(args: [str]) needs { std.sys.Stdio, std.sys.Fs, biopsy.platform.win32.Win32 } fails { std.sys.IoError, image.Error, std.Malformed, std.Overflow } {
+    let has_rect = false
+    let rect = biopsy.core.geometry.PixelRect { left: 0i32, top: 0i32, width: 0i32, height: 0i32 }
+    let screen_index: u64 = 0u64
+    let out_path = ""
+    let format = "png"
+    let copy_clip = true
+    let save_file = true
+    let as_json = false
+
+    let i: u64 = 0u64
+    while i < args.len() {
+        let arg = args[i]
+        i += 1u64
+        if arg == "--no-clipboard" {
+            copy_clip = false
+        } else if arg == "--no-save" {
+            save_file = false
+        } else if arg == "--json" {
+            as_json = true
+        } else if arg == "--screen" {
+            if i < args.len() {
+                screen_index = std.num.parse_u64(args[i])?
+                i += 1u64
+            }
+        } else if arg == "--rect" {
+            if i >= args.len() {
+                fail std.Malformed { at: 0u64 }
+            }
+            rect = parse_rect(args[i])?
+            has_rect = true
+            i += 1u64
+        } else if arg == "--out" {
+            if i >= args.len() {
+                fail std.Malformed { at: 0u64 }
+            }
+            out_path = args[i].clone()
+            i += 1u64
+        } else if arg == "--format" {
+            if i >= args.len() {
+                fail std.Malformed { at: 0u64 }
+            }
+            let fmt = args[i]
+            if fmt != "png" && fmt != "jpg" && fmt != "jpeg" {
+                fail std.Malformed { at: 0u64 }
+            }
+            format = if fmt == "jpeg" { "jpg" } else { fmt.clone() }
+            i += 1u64
+        } else {
+            // Optional mode positional argument (Phase 1 captures directly without overlay).
+            match biopsy.core.mode.parse_mode(arg) {
+                .Some(_) => {}
+                .None => fail std.Malformed { at: 0u64 }
+            }
+        }
+    }
+
+    if !has_rect {
+        let monitors = biopsy.platform.win32.list_monitors()
+        if screen_index >= monitors.len() {
+            fail std.sys.IoError { kind: std.sys.IoKind.Invalid, path: "screen index out of range" }
+        }
+        rect = monitors[screen_index].rect
+    }
+
+    if std.text.len(out_path) == 0u64 {
+        out_path = "biopsy.$format"
+    }
+
+    let t0 = std.perf.now_ns()
+    let bgra = biopsy.platform.win32.capture_rect(rect)?
+    let t1 = std.perf.now_ns()
+
+    let copied = false
+    if copy_clip {
+        let dib = biopsy.core.image_ops.build_dib_bgra(bgra.view_of(), rect.width.to_u32(), rect.height.to_u32())
+        copied = biopsy.platform.win32.copy_dib_to_clipboard(dib.view_of())
+    }
+
+    let t2 = std.perf.now_ns()
+    let encoded: Vec<u8> = if format == "jpg" {
+        biopsy.core.image_ops.encode_jpeg_from_bgra(bgra.view_of(), rect.width.to_u32(), rect.height.to_u32(), 92u32)?
+    } else {
+        biopsy.core.image_ops.encode_png_from_bgra(bgra.view_of(), rect.width.to_u32(), rect.height.to_u32())?
+    }
+    let t3 = std.perf.now_ns()
+
+    let byte_count = encoded.len()
+    if save_file {
+        std.sys.Fs.write(out_path, encoded)?
+    }
+
+    let cap_ms = fmt_ns_as_ms(t1 - t0)
+    let enc_ms = fmt_ns_as_ms(t3 - t2)
+    if as_json {
+        let path_json = if save_file { json_escape(out_path) } else { "null" }
+        write_out("{\"ok\":true,\"width\":${rect.width},\"height\":${rect.height},\"format\":\"$format\",\"bytes\":$byte_count,\"path\":$path_json,\"clipboard\":$copied,\"capture_ms\":$cap_ms,\"encode_ms\":$enc_ms}\n")?
+    } else if save_file {
+        write_out("$out_path\n")?
+    } else {
+        write_out("captured ${rect.width}x${rect.height} ($byte_count B, capture ${cap_ms} ms, encode ${enc_ms} ms)\n")?
+    }
+}
+
+fn cmd_bench(args: [str]) needs { std.sys.Stdio, biopsy.platform.win32.Win32 } fails { std.sys.IoError, image.Error, std.Malformed, std.Overflow } {
+    let rounds: u64 = if args.len() > 0u64 { std.num.parse_u64(args[0u64])? } else { 5u64 }
+    if rounds == 0u64 {
+        rounds = 1u64
+    }
+    let monitors = biopsy.platform.win32.list_monitors()
+    let rect = monitors[0u64].rect
+    // Warm up once before timing.
+    let _warm = biopsy.platform.win32.capture_rect(rect)?
+
+    let cap_times: Vec<u64> = Vec.with_capacity(rounds)
+    let enc_times: Vec<u64> = Vec.with_capacity(rounds)
+    let last_bytes: u64 = 0u64
+    let r: u64 = 0u64
+    while r < rounds {
+        let t0 = std.perf.now_ns()
+        let bgra = biopsy.platform.win32.capture_rect(rect)?
+        let t1 = std.perf.now_ns()
+        let png = biopsy.core.image_ops.encode_png_from_bgra(bgra.view_of(), rect.width.to_u32(), rect.height.to_u32())?
+        let t2 = std.perf.now_ns()
+        last_bytes = png.len()
+        cap_times.push(t1 - t0)
+        enc_times.push(t2 - t1)
+        r += 1u64
+    }
+    cap_times.sort()
+    enc_times.sort()
+    let mid = rounds / 2u64
+    let last = rounds - 1u64
+    write_out("bench ${rect.width}x${rect.height} ($rounds rounds, last png $last_bytes B)\n")?
+    write_out("  capture_ms: median=${fmt_ns_as_ms(cap_times[mid])} min=${fmt_ns_as_ms(cap_times[0u64])} max=${fmt_ns_as_ms(cap_times[last])}\n")?
+    write_out("  encode_ms:  median=${fmt_ns_as_ms(enc_times[mid])} min=${fmt_ns_as_ms(enc_times[0u64])} max=${fmt_ns_as_ms(enc_times[last])}\n")?
+}
+
+pub fn main() fails { std.sys.IoError, image.Error, std.Malformed, std.Overflow } {
+    provide { std.sys.Host, biopsy.platform.win32.Win32 } {
+        biopsy.platform.win32.init_dpi()
+        let args = std.os.args()
+        if args.len() == 0u64 {
+            write_out(HELP)?
+            return
+        }
+        let cmd = args[0u64]
+        let rest: Vec<str> = []
+        let i: u64 = 1u64
+        while i < args.len() {
+            rest.push(args[i].clone())
+            i += 1u64
+        }
+        if cmd == "--version" || cmd == "-V" {
+            write_out("biopsy $VERSION\n")?
+        } else if cmd == "--help" || cmd == "-h" || cmd == "help" {
+            write_out(HELP)?
+        } else if cmd == "screens" {
+            cmd_screens(rest.view_of())?
+        } else if cmd == "capture" {
+            cmd_capture(rest.view_of())?
+        } else if cmd == "bench" {
+            cmd_bench(rest.view_of())?
+        } else {
+            write_out("biopsy: unknown command `$cmd`\n\n$HELP")?
+        }
+    }
+}

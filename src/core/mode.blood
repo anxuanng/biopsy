@@ -1,0 +1,41 @@
+namespace biopsy.core.mode
+
+@derive(Copy, Eq)
+pub enum Mode {
+    Region
+    Window
+    Screen
+    Freeform
+}
+
+@derive(Copy, Eq)
+pub enum Tool {
+    Snip
+    Draw
+    Record
+    Text
+    Color
+}
+
+pub fn mode_name(m: Mode) -> str {
+    match m {
+        Mode.Region => "region"
+        Mode.Window => "window"
+        Mode.Screen => "screen"
+        Mode.Freeform => "freeform"
+    }
+}
+
+pub fn parse_mode(s: str) -> Option<Mode> {
+    if s == "region" || s == "r" {
+        .Some(Mode.Region)
+    } else if s == "window" || s == "w" {
+        .Some(Mode.Window)
+    } else if s == "screen" || s == "s" {
+        .Some(Mode.Screen)
+    } else if s == "freeform" || s == "free" || s == "f" {
+        .Some(Mode.Freeform)
+    } else {
+        .None
+    }
+}

@@ -1,0 +1,117 @@
+namespace biopsy.core.core_tests
+
+test "pixel_rect_edges_contains_and_intersect" {
+    let a = biopsy.core.geometry.rect_from_edges(100i32, 200i32, 40i32, 80i32)
+    assert(a.left == 40i32 && a.top == 80i32 && a.width == 60i32 && a.height == 120i32)
+    assert(biopsy.core.geometry.rect_contains(a, 40i32, 80i32))
+    assert(!biopsy.core.geometry.rect_contains(a, 100i32, 200i32))
+    let b = biopsy.core.geometry.PixelRect { left: 70i32, top: 100i32, width: 100i32, height: 150i32 }
+    match biopsy.core.geometry.rect_intersect(a, b) {
+        .Some(hit) => assert(hit.left == 70i32 && hit.top == 100i32 && hit.width == 30i32 && hit.height == 100i32)
+        .None => assert(false)
+    }
+    let far = biopsy.core.geometry.PixelRect { left: 500i32, top: 500i32, width: 10i32, height: 10i32 }
+    assert(biopsy.core.geometry.rect_intersect(a, far) == .None)
+}
+
+test "constrained_drag_rect_square_lock_all_quadrants" {
+    let r1 = biopsy.core.geometry.constrained_drag_rect(100i32, 100i32, 160i32, 130i32, false)
+    assert(r1.left == 100i32 && r1.top == 100i32 && r1.width == 60i32 && r1.height == 30i32)
+    let r2 = biopsy.core.geometry.constrained_drag_rect(100i32, 100i32, 160i32, 130i32, true)
+    assert(r2.left == 100i32 && r2.top == 100i32 && r2.width == 60i32 && r2.height == 60i32)
+    let r3 = biopsy.core.geometry.constrained_drag_rect(100i32, 100i32, 40i32, 70i32, true)
+    assert(r3.left == 40i32 && r3.top == 40i32 && r3.width == 60i32 && r3.height == 60i32)
+    let r4 = biopsy.core.geometry.constrained_drag_rect(100i32, 100i32, 120i32, 40i32, true)
+    assert(r4.left == 100i32 && r4.top == 40i32 && r4.width == 60i32 && r4.height == 60i32)
+}
+
+test "bounds_of_freeform_points" {
+    let xs: Vec<i32> = [10i32, 50i32, 30i32]
+    let ys: Vec<i32> = [20i32, 5i32, 90i32]
+    match biopsy.core.geometry.bounds_of(xs.view_of(), ys.view_of()) {
+        .Some(b) => assert(b.left == 10i32 && b.top == 5i32 && b.width == 40i32 && b.height == 85i32)
+        .None => assert(false)
+    }
+    let empty: Vec<i32> = []
+    assert(biopsy.core.geometry.bounds_of(empty.view_of(), empty.view_of()) == .None)
+}
+
+test "mode_parse_and_name" {
+    assert(biopsy.core.mode.parse_mode("region") == .Some(biopsy.core.mode.Mode.Region))
+    assert(biopsy.core.mode.parse_mode("w") == .Some(biopsy.core.mode.Mode.Window))
+    assert(biopsy.core.mode.parse_mode("free") == .Some(biopsy.core.mode.Mode.Freeform))
+    assert(biopsy.core.mode.parse_mode("bogus") == .None)
+    assert(biopsy.core.mode.mode_name(biopsy.core.mode.Mode.Screen) == "screen")
+}
+
+test "toolbar_dock_proximity_and_kbd_chips" {
+    let mon = biopsy.core.geometry.PixelRect { left: 0i32, top: 0i32, width: 1920i32, height: 1080i32 }
+    assert(biopsy.core.toolbar.toolbar_dock_for(0i32, mon) == biopsy.core.toolbar.ToolbarDock.Bottom)
+    assert(biopsy.core.toolbar.toolbar_dock_for(539i32, mon) == biopsy.core.toolbar.ToolbarDock.Bottom)
+    assert(biopsy.core.toolbar.toolbar_dock_for(540i32, mon) == biopsy.core.toolbar.ToolbarDock.Top)
+    assert(biopsy.core.toolbar.flip_dock(biopsy.core.toolbar.ToolbarDock.Top) == biopsy.core.toolbar.ToolbarDock.Bottom)
+    assert(biopsy.core.toolbar.near_bar(500.0f32, 1000.0f32, 1200.0f32, 1040.0f32, 800.0f32, 952.0f32, 48.0f32))
+    assert(!biopsy.core.toolbar.near_bar(500.0f32, 1000.0f32, 1200.0f32, 1040.0f32, 800.0f32, 951.0f32, 48.0f32))
+    assert(biopsy.core.toolbar.kbd_chip_width(6.0f32, 1.0f32) == 18.0f32)
+    assert(biopsy.core.toolbar.kbd_chip_width(20.0f32, 1.0f32) == 30.0f32)
+}
+
+test "settings_round_trip_and_legacy_particles" {
+    let s = biopsy.core.settings.Settings {
+        default_mode: biopsy.core.mode.Mode.Window
+        copy_to_clipboard: false
+        save_to_folder: true
+        show_loupe: false
+        show_crosshair: true
+        particles: biopsy.core.settings.ParticleMode.StartAndEnd
+        record_fps: 60u32
+    }
+    let text = biopsy.core.settings.format_settings(s)
+    let parsed = biopsy.core.settings.parse_settings(text)
+    assert(parsed == s)
+    let legacy = biopsy.core.settings.parse_settings("particles = true\n")
+    assert(legacy.particles == biopsy.core.settings.ParticleMode.WhileDragging)
+    let legacy_off = biopsy.core.settings.parse_settings("particles = false\n")
+    assert(legacy_off.particles == biopsy.core.settings.ParticleMode.Off)
+}
+
+test "crop_dib_pixelate_polygon_and_png_round_trip" {
+    let w: u64 = 16u64
+    let h: u64 = 16u64
+    let src = Vec.filled<u8>(w * h * 4u64, 0u8)
+    let y: u64 = 0u64
+    while y < h {
+        let x: u64 = 0u64
+        while x < w {
+            let off = (y * w + x) * 4u64
+            src[off] = (x * 16u64).to_u8()
+            src[off + 1u64] = (y * 16u64).to_u8()
+            src[off + 2u64] = 200u8
+            src[off + 3u64] = 255u8
+            x += 1u64
+        }
+        y += 1u64
+    }
+    let cropped = biopsy.core.image_ops.crop_bgra(src.view_of(), w, 2u64, 3u64, 8u64, 8u64)
+    assert(cropped.len() == 8u64 * 8u64 * 4u64)
+    assert(cropped[0u64] == 32u8 && cropped[1u64] == 48u8 && cropped[2u64] == 200u8 && cropped[3u64] == 255u8)
+
+    let dib = biopsy.core.image_ops.build_dib_bgra(cropped.view_of(), 8u32, 8u32)
+    assert(dib.len() == 40u64 + 8u64 * 8u64 * 4u64)
+    assert(dib[0u64] == 40u8 && dib[4u64] == 8u8 && dib[8u64] == 0xF8u8 && dib[14u64] == 32u8)
+
+    let pix = biopsy.core.image_ops.pixelate_bgra(src.view_of(), w, h)
+    assert(pix.len() == src.len())
+
+    let mask = Vec.filled<u8>(cropped.len(), 255u8)
+    let px: Vec<f32> = [2.0f32, 6.0f32, 6.0f32, 2.0f32]
+    let py: Vec<f32> = [2.0f32, 2.0f32, 6.0f32, 6.0f32]
+    biopsy.core.image_ops.keep_inside_polygon(mut mask, 8u64, 8u64, px.view_of(), py.view_of())
+    assert(mask[3u64] == 0u8)
+    assert(mask[(4u64 * 8u64 + 4u64) * 4u64 + 3u64] == 255u8)
+
+    let png = biopsy.core.image_ops.encode_png_from_bgra(cropped.view_of(), 8u32, 8u32)?
+    assert(png.len() > 8u64 && png[0u64] == 0x89u8 && png[1u64] == 0x50u8)
+    let decoded = image.decode(png.view_of(), image.Caps.default())?
+    assert(decoded.w == 8u32 && decoded.h == 8u32)
+}

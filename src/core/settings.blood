@@ -1,0 +1,155 @@
+namespace biopsy.core.settings
+
+@derive(Copy, Eq)
+pub enum ParticleMode {
+    Off
+    StartAndEnd
+    WhileDragging
+}
+
+@derive(Copy, Eq)
+pub struct Settings {
+    pub default_mode: biopsy.core.mode.Mode
+    pub copy_to_clipboard: bool
+    pub save_to_folder: bool
+    pub show_loupe: bool
+    pub show_crosshair: bool
+    pub particles: ParticleMode
+    pub record_fps: u32
+}
+
+pub fn default_settings() -> Settings {
+    Settings {
+        default_mode: biopsy.core.mode.Mode.Region
+        copy_to_clipboard: true
+        save_to_folder: true
+        show_loupe: true
+        show_crosshair: true
+        particles: ParticleMode.WhileDragging
+        record_fps: 30u32
+    }
+}
+
+pub fn particle_name(p: ParticleMode) -> str {
+    match p {
+        ParticleMode.Off => "off"
+        ParticleMode.StartAndEnd => "start-and-end"
+        ParticleMode.WhileDragging => "while-dragging"
+    }
+}
+
+pub fn parse_particle_mode(s: str) -> Option<ParticleMode> {
+    if s == "off" || s == "false" {
+        .Some(ParticleMode.Off)
+    } else if s == "start-and-end" || s == "burst" {
+        .Some(ParticleMode.StartAndEnd)
+    } else if s == "while-dragging" || s == "true" || s == "trail" {
+        .Some(ParticleMode.WhileDragging)
+    } else {
+        .None
+    }
+}
+
+pub fn format_settings(s: Settings) -> str {
+    let mode_s = biopsy.core.mode.mode_name(s.default_mode)
+    let part_s = particle_name(s.particles)
+    "default_mode=$mode_s\ncopy_to_clipboard=${s.copy_to_clipboard}\nsave_to_folder=${s.save_to_folder}\nshow_loupe=${s.show_loupe}\nshow_crosshair=${s.show_crosshair}\nparticles=$part_s\nrecord_fps=${s.record_fps}\n"
+}
+
+fn trim_slice(s: str, start: u64, end: u64) -> str {
+    let a = start
+    let b = end
+    while a < b {
+        let ch = std.text.byte(s, a)
+        if ch == 32u8 || ch == 9u8 || ch == 13u8 {
+            a += 1u64
+        } else {
+            break
+        }
+    }
+    while b > a {
+        let ch = std.text.byte(s, b - 1u64)
+        if ch == 32u8 || ch == 9u8 || ch == 13u8 {
+            b -= 1u64
+        } else {
+            break
+        }
+    }
+    s[a..b]
+}
+
+fn apply_kv(mut s: Settings, key: str, value: str) {
+    if key == "default_mode" {
+        match biopsy.core.mode.parse_mode(value) {
+            .Some(m) => s.default_mode = m
+            .None => {}
+        }
+    } else if key == "copy_to_clipboard" {
+        match try { std.num.parse_bool(value)? } {
+            .Ok(v) => s.copy_to_clipboard = v
+            .Err(_) => {}
+        }
+    } else if key == "save_to_folder" {
+        match try { std.num.parse_bool(value)? } {
+            .Ok(v) => s.save_to_folder = v
+            .Err(_) => {}
+        }
+    } else if key == "show_loupe" {
+        match try { std.num.parse_bool(value)? } {
+            .Ok(v) => s.show_loupe = v
+            .Err(_) => {}
+        }
+    } else if key == "show_crosshair" {
+        match try { std.num.parse_bool(value)? } {
+            .Ok(v) => s.show_crosshair = v
+            .Err(_) => {}
+        }
+    } else if key == "particles" {
+        match parse_particle_mode(value) {
+            .Some(p) => s.particles = p
+            .None => {}
+        }
+    } else if key == "record_fps" {
+        let parsed: Option<u32> = try { std.num.parse_u32(value)? }
+        match parsed {
+            .Some(fps) => {
+                if fps >= 1u32 && fps <= 120u32 {
+                    s.record_fps = fps
+                }
+            }
+            .None => {}
+        }
+    }
+}
+
+pub fn parse_settings(text: str) -> Settings {
+    let s = default_settings()
+    let n = std.text.len(text)
+    let line_start: u64 = 0u64
+    while line_start < n {
+        let line_end = line_start
+        while line_end < n && std.text.byte(text, line_end) != 10u8 {
+            line_end += 1u64
+        }
+        let line = trim_slice(text, line_start, line_end)
+        let ln = std.text.len(line)
+        if ln > 0u64 && std.text.byte(line, 0u64) != 35u8 {
+            let eq: u64 = 0u64
+            let found = false
+            while eq < ln {
+                if std.text.byte(line, eq) == 61u8 {
+                    found = true
+                    break
+                }
+                eq += 1u64
+            }
+            if found {
+                let key = trim_slice(line, 0u64, eq)
+                let val = trim_slice(line, eq + 1u64, ln)
+                apply_kv(mut s, key, val)
+            }
+        }
+        line_start = line_end + 1u64
+    }
+    s
+}

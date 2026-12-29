@@ -1,0 +1,39 @@
+namespace biopsy.core.toolbar
+
+@derive(Copy, Eq)
+pub enum ToolbarDock {
+    Bottom
+    Top
+}
+
+/// Docks in the opposite vertical half from where the cursor opened so text under the pointer stays clear.
+pub fn toolbar_dock_for(cursor_y: i32, monitor: biopsy.core.geometry.PixelRect) -> ToolbarDock {
+    if cursor_y >= monitor.top + monitor.height / 2i32 {
+        ToolbarDock.Top
+    } else {
+        ToolbarDock.Bottom
+    }
+}
+
+pub fn flip_dock(dock: ToolbarDock) -> ToolbarDock {
+    match dock {
+        ToolbarDock.Bottom => ToolbarDock.Top
+        ToolbarDock.Top => ToolbarDock.Bottom
+    }
+}
+
+/// Returns true when `(px, py)` falls inside the bar expanded by `margin` on all four sides.
+pub fn near_bar(left: f32, top: f32, right: f32, bottom: f32, px: f32, py: f32, margin: f32) -> bool {
+    px >= left - margin && px <= right + margin && py >= top - margin && py <= bottom + margin
+}
+
+/// Matches the redesigned keycap chip sizing from `oh-snap` (`min 18 dp`, `5 dp` horizontal padding per side).
+pub fn kbd_chip_width(text_w: f32, scale: f32) -> f32 {
+    let min_w = 18.0f32 * scale
+    let padded = text_w + 10.0f32 * scale
+    if padded > min_w { padded } else { min_w }
+}
+
+pub fn kbd_chip_height(scale: f32) -> f32 {
+    18.0f32 * scale
+}
