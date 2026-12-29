@@ -63,43 +63,37 @@ fn show_tray_menu(hwnd: u64) needs { biopsy.platform.win32_ui.WinUi } {
     let _ = biopsy.platform.win32_ui.WinUi.destroy_menu(menu)
 }
 
-/// Captures the full virtual desktop across ALL monitors via DXGI Desktop Duplication,
-/// falling back cleanly to GDI `capture_rect` only if any DXGI output fails.
-fn capture_virtual_desktop(
+/// Captures the full virtual desktop directly into pre-allocated `full_buf` across all monitors
+/// via DXGI Desktop Duplication (skipping unchanged outputs when `!force_all`).
+/// Falls back to GDI `capture_rect` only if any DXGI output fails.
+fn capture_virtual_desktop_into(
     mut dxgi: biopsy.platform.dxgi.DxgiCapturer,
     bounds: biopsy.core.geometry.PixelRect,
-    monitors: [biopsy.platform.win32.MonitorInfo]
-) -> Vec<u8> needs { biopsy.platform.win32.Win32, biopsy.platform.dxgi.DxgiApi, biopsy.platform.com.Com, std.Unsafe } fails { std.sys.IoError } {
+    monitors: [biopsy.platform.win32.MonitorInfo],
+    mut full_buf: Vec<u8>,
+    force_all: bool
+) needs { biopsy.platform.win32.Win32, biopsy.platform.dxgi.DxgiApi, biopsy.platform.com.Com, std.Unsafe } fails { std.sys.IoError } {
     if dxgi.ready && dxgi.outputs.len() >= monitors.len() && monitors.len() > 0u64 {
-        let full = Vec.filled<u8>(bounds.width.to_u64() * bounds.height.to_u64() * 4u64, 0u8)
         let dst_stride = bounds.width.to_u64() * 4u64
         let all_ok = true
         let oi: u64 = 0u64
-        while oi < dxgi.outputs.len() {
+        while oi < monitors.len() {
             let o = dxgi.outputs[oi]
-            let row_bytes = o.width.to_u64() * 4u64
-            let mon_buf = Vec.filled<u8>(row_bytes * o.height.to_u64(), 0u8)
-            if !biopsy.platform.dxgi.try_capture_output(mut dxgi, oi, mut mon_buf) {
-                all_ok = false
-                break
-            }
             let ox = (o.rect.left - bounds.left).to_u64()
             let oy = (o.rect.top - bounds.top).to_u64()
-            let y: u64 = 0u64
-            while y < o.height.to_u64() {
-                let dst_off = (oy + y) * dst_stride + ox * 4u64
-                if dst_off + row_bytes <= full.len() {
-                    std.Vec.copy_from_slice(mut full, dst_off, mon_buf.view_of(), y * row_bytes, row_bytes)
-                }
-                y += 1u64
+            if !biopsy.platform.dxgi.try_capture_output_into(mut dxgi, oi, mut full_buf, dst_stride, ox, oy, force_all) {
+                all_ok = false
+                break
             }
             oi += 1u64
         }
         if all_ok {
-            return full
+            return
         }
     }
-    biopsy.platform.win32.capture_rect(bounds)?
+    let gdi = biopsy.platform.win32.capture_rect(bounds)?
+    let n = std.num.min(gdi.len(), full_buf.len())
+    std.Vec.copy_from_slice(mut full_buf, 0u64, gdi.view_of(), 0u64, n)
 }
 
 fn close_active_card(daemon_hwnd: u64, mut cw: biopsy.ui.card.CardWindow) needs { biopsy.platform.win32.Win32, biopsy.platform.win32_ui.WinUi, biopsy.ui.dib_surface.GdiText } {
@@ -112,6 +106,10 @@ fn close_active_card(daemon_hwnd: u64, mut cw: biopsy.ui.card.CardWindow) needs 
 fn run_one_snip(
     daemon_hwnd: u64,
     mut dxgi: biopsy.platform.dxgi.DxgiCapturer,
+    mut bufs: biopsy.ui.overlay.WarmOverlayBuffers,
+    mut cached_mons: Vec<biopsy.platform.win32.MonitorInfo>,
+    mut cached_bounds: biopsy.core.geometry.PixelRect,
+    cached_theme: biopsy.core.palette.Palette,
     fp: biopsy.ui.dib_surface.FontPack,
     mode: biopsy.core.mode.Mode,
     mut cw: biopsy.ui.card.CardWindow,
@@ -121,27 +119,29 @@ fn run_one_snip(
     offscreen: bool
 ) -> biopsy.ui.card.CardWindow needs { std.sys.Fs, std.sys.Process, std.os.Libc, biopsy.platform.win32.Win32, biopsy.platform.win32_ui.WinUi, biopsy.platform.dxgi.DxgiApi, biopsy.platform.com.Com, biopsy.ui.dib_surface.GdiText, std.Unsafe } fails { std.sys.IoError, image.Error, std.sys.Nonzero } {
     close_active_card(daemon_hwnd, mut cw)
-    let mons = biopsy.platform.win32.list_monitors()
-    let bounds = if offscreen && mons.len() > 0u64 {
-        mons[0u64].rect
-    } else {
-        biopsy.platform.win32.virtual_screen()
+    let cur_vs = biopsy.platform.win32.virtual_screen()
+    let topology_changed = cached_mons.len() == 0u64 || (!offscreen && (cur_vs.left != cached_bounds.left || cur_vs.top != cached_bounds.top || cur_vs.width != cached_bounds.width || cur_vs.height != cached_bounds.height))
+    if topology_changed {
+        cached_mons = biopsy.platform.win32.list_monitors()
+        cached_bounds = if offscreen && cached_mons.len() > 0u64 { cached_mons[0u64].rect } else { cur_vs }
     }
+    let bounds = cached_bounds
     let mon_rects: Vec<biopsy.core.geometry.PixelRect> = []
-    if offscreen && mons.len() > 0u64 {
-        mon_rects.push(mons[0u64].rect)
+    if offscreen && cached_mons.len() > 0u64 {
+        mon_rects.push(cached_mons[0u64].rect)
     } else {
         let i: u64 = 0u64
-        while i < mons.len() {
-            mon_rects.push(mons[i].rect)
+        while i < cached_mons.len() {
+            mon_rects.push(cached_mons[i].rect)
             i += 1u64
         }
     }
-    let full = if offscreen && mons.len() > 0u64 {
-        let single: Vec<biopsy.platform.win32.MonitorInfo> = [mons[0u64]]
-        capture_virtual_desktop(mut dxgi, bounds, single.view_of())?
+    let resized = biopsy.ui.overlay.ensure_warm_buffers(mut bufs, bounds.width, bounds.height) || topology_changed
+    if offscreen && cached_mons.len() > 0u64 {
+        let single: Vec<biopsy.platform.win32.MonitorInfo> = [cached_mons[0u64]]
+        capture_virtual_desktop_into(mut dxgi, bounds, single.view_of(), mut bufs.full, resized)?
     } else {
-        capture_virtual_desktop(mut dxgi, bounds, mons.view_of())?
+        capture_virtual_desktop_into(mut dxgi, bounds, cached_mons.view_of(), mut bufs.full, resized)?
     }
 
     let outcome = if use_last && has_last {
@@ -150,9 +150,7 @@ fn run_one_snip(
             tool: biopsy.core.mode.Tool.Snip, picked_color: false, r: 0u8, g: 0u8, b: 0u8
         }
     } else {
-        let full_copy = Vec.filled<u8>(full.len(), 0u8)
-        std.Vec.copy_from_slice(mut full_copy, 0u64, full.view_of(), 0u64, full.len())
-        biopsy.ui.overlay.run_overlay(bounds, move mon_rects, move full_copy, mode, biopsy.core.mode.Tool.Snip, fp, true, offscreen)
+        biopsy.ui.overlay.run_overlay_warm(bounds, move mon_rects, mode, biopsy.core.mode.Tool.Snip, fp, cached_theme, true, offscreen, mut bufs)
     }
     if !outcome.accepted {
         return biopsy.ui.card.empty_card_window()
@@ -174,7 +172,7 @@ fn run_one_snip(
     last_rect = r
     has_last = true
     let crop = biopsy.core.image_ops.crop_bgra(
-        full.view_of(), bounds.width.to_u64(),
+        bufs.full.view_of(), bounds.width.to_u64(),
         (r.left - bounds.left).to_u64(), (r.top - bounds.top).to_u64(),
         r.width.to_u64(), r.height.to_u64()
     )
@@ -275,10 +273,26 @@ pub fn run_daemon(enable_hooks: bool, offscreen: bool) needs { std.sys.Fs, std.s
     }
     defer { if hook != 0u64 { let _ = biopsy.platform.win32_ui.WinUi.unhook_windows_hook_ex(hook) } }
 
+    biopsy.platform.win32_ui.register_class("biopsy.overlay", biopsy.platform.win32_ui.CS_HREDRAW | biopsy.platform.win32_ui.CS_VREDRAW)
     let dxgi = biopsy.platform.dxgi.init_capturer()
     defer { biopsy.platform.dxgi.close_capturer(mut dxgi) }
     let fp = biopsy.ui.dib_surface.load_fonts(1.0f32)
     defer { biopsy.ui.dib_surface.free_fonts(mut fp) }
+    let bufs = biopsy.ui.overlay.empty_warm_buffers()
+    defer { biopsy.ui.overlay.free_warm_buffers(mut bufs) }
+    let cached_mons = biopsy.platform.win32.list_monitors()
+    let cached_bounds = if cached_mons.len() > 0u64 {
+        if offscreen { cached_mons[0u64].rect } else { biopsy.platform.win32.virtual_screen() }
+    } else {
+        biopsy.core.geometry.PixelRect { left: 0i32, top: 0i32, width: 0i32, height: 0i32 }
+    }
+    let cached_theme = biopsy.core.palette.for_mode(biopsy.platform.win32.system_theme_mode())
+    if cached_mons.len() > 0u64 {
+        let _r = biopsy.ui.overlay.ensure_warm_buffers(mut bufs, cached_bounds.width, cached_bounds.height)
+        if !offscreen && dxgi.ready {
+            let _p = biopsy.platform.dxgi.prime_into(mut dxgi, mut bufs.full, cached_bounds)
+        }
+    }
 
     let cw = biopsy.ui.card.empty_card_window()
     defer { close_active_card(hwnd, mut cw) }
@@ -346,7 +360,7 @@ pub fn run_daemon(enable_hooks: bool, offscreen: bool) needs { std.sys.Fs, std.s
             if wp == 101u32 || wp == 102u32 || wp == 103u32 || wp == 104u32 {
                 let m = if wp == 102u32 { biopsy.core.mode.Mode.Window } else if wp == 103u32 { biopsy.core.mode.Mode.Screen } else if wp == 104u32 { biopsy.core.mode.Mode.Freeform } else { biopsy.core.mode.Mode.Region }
                 let res: Option<biopsy.ui.card.CardWindow> = try {
-                    run_one_snip(hwnd, mut dxgi, fp, m, mut cw, mut last_rect, mut has_last, false, offscreen)?
+                    run_one_snip(hwnd, mut dxgi, mut bufs, mut cached_mons, mut cached_bounds, cached_theme, fp, m, mut cw, mut last_rect, mut has_last, false, offscreen)?
                 }
                 match move res {
                     .Some(next) => { cw = move next }
@@ -360,7 +374,7 @@ pub fn run_daemon(enable_hooks: bool, offscreen: bool) needs { std.sys.Fs, std.s
         } else if mid == biopsy.platform.win32_ui.WM_APP_HOTKEY {
             let use_last = wp == 2u32
             let res: Option<biopsy.ui.card.CardWindow> = try {
-                run_one_snip(hwnd, mut dxgi, fp, biopsy.core.mode.Mode.Region, mut cw, mut last_rect, mut has_last, use_last, offscreen)?
+                run_one_snip(hwnd, mut dxgi, mut bufs, mut cached_mons, mut cached_bounds, cached_theme, fp, biopsy.core.mode.Mode.Region, mut cw, mut last_rect, mut has_last, use_last, offscreen)?
             }
             match move res {
                 .Some(next) => { cw = move next }
@@ -377,13 +391,15 @@ pub fn run_daemon(enable_hooks: bool, offscreen: bool) needs { std.sys.Fs, std.s
                 let use_last = arg == "last"
                 let m = match biopsy.core.mode.parse_mode(arg) { .Some(mm) => mm, .None => biopsy.core.mode.Mode.Region }
                 let res: Option<biopsy.ui.card.CardWindow> = try {
-                    run_one_snip(hwnd, mut dxgi, fp, m, mut cw, mut last_rect, mut has_last, use_last, offscreen)?
+                    run_one_snip(hwnd, mut dxgi, mut bufs, mut cached_mons, mut cached_bounds, cached_theme, fp, m, mut cw, mut last_rect, mut has_last, use_last, offscreen)?
                 }
                 match move res {
                     .Some(next) => { cw = move next }
                     .None => {}
                 }
             }
+        } else if mid == 0x001Au32 {
+            cached_theme = biopsy.core.palette.for_mode(biopsy.platform.win32.system_theme_mode())
         } else if mid == biopsy.platform.win32_ui.WM_APP_CLOSE {
             running = false
         } else {

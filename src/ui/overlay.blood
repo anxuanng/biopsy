@@ -67,39 +67,100 @@ pub struct OverlayState {
     pub pick_b: u8
 }
 
-pub fn build_shaded(frame: [u8], w: i32, h: i32, shade: biopsy.core.palette.Rgba) -> Vec<u8> {
-    let out = Vec.filled<u8>(frame.len(), 0u8)
+pub struct WarmOverlayBuffers {
+    pub width: i32
+    pub height: i32
+    pub full: Vec<u8>
+    pub shaded: Vec<u8>
+    pub canvas: Vec<u8>
+    pub surf: biopsy.ui.dib_surface.WindowSurface
+}
+
+pub fn empty_warm_buffers() -> WarmOverlayBuffers {
+    WarmOverlayBuffers {
+        width: 0i32
+        height: 0i32
+        full: []
+        shaded: []
+        canvas: []
+        surf: biopsy.ui.dib_surface.WindowSurface { dc: 0u64, bmp: 0u64, bits: 0u64, width: 0i32, height: 0i32 }
+    }
+}
+
+/// Ensures reusable capture, shade, canvas, and DIB buffers match `(w, h)`.
+/// Returns `true` if buffers were freshly allocated or resized.
+pub fn ensure_warm_buffers(mut bufs: WarmOverlayBuffers, w: i32, h: i32) -> bool needs { biopsy.ui.dib_surface.GdiText } {
+    if bufs.width == w && bufs.height == h && bufs.surf.dc != 0u64 {
+        return false
+    }
+    biopsy.ui.dib_surface.free_surface(mut bufs.surf)
+    let n = w.to_u64() * h.to_u64() * 4u64
+    bufs.full = Vec.filled<u8>(n, 0u8)
+    bufs.shaded = Vec.filled<u8>(n, 0u8)
+    bufs.canvas = Vec.filled<u8>(n, 0u8)
+    bufs.surf = biopsy.ui.dib_surface.create_surface(w, h)
+    bufs.width = w
+    bufs.height = h
+    true
+}
+
+pub fn free_warm_buffers(mut bufs: WarmOverlayBuffers) needs { biopsy.ui.dib_surface.GdiText } {
+    biopsy.ui.dib_surface.free_surface(mut bufs.surf)
+    bufs.full = []
+    bufs.shaded = []
+    bufs.canvas = []
+    bufs.width = 0i32
+    bufs.height = 0i32
+}
+
+/// Shades `frame` into pre-allocated `out` using 256-entry lookup tables (zero floats per pixel).
+pub fn build_shaded_into(frame: [u8], mut out: Vec<u8>, w: i32, h: i32, shade: biopsy.core.palette.Rgba) {
     let a = std.num.clamp(shade.alpha, 0.0f32, 1.0f32)
     let sr = std.num.clamp(shade.red, 0.0f32, 1.0f32) * 255.0f32 * a
     let sg = std.num.clamp(shade.green, 0.0f32, 1.0f32) * 255.0f32 * a
     let sb = std.num.clamp(shade.blue, 0.0f32, 1.0f32) * 255.0f32 * a
     let inv = 1.0f32 - a
+    let lut_b = Vec.filled<u8>(256u64, 0u8)
+    let lut_g = Vec.filled<u8>(256u64, 0u8)
+    let lut_r = Vec.filled<u8>(256u64, 0u8)
+    let v: u64 = 0u64
+    while v < 256u64 {
+        let vf = v.to_f32()
+        lut_b[v] = (sb + vf * inv).to_u8()
+        lut_g[v] = (sg + vf * inv).to_u8()
+        lut_r[v] = (sr + vf * inv).to_u8()
+        v += 1u64
+    }
     let total = w.to_u64() * h.to_u64() * 4u64
-    let n = std.num.min(frame.len(), total)
+    let n = std.num.min(std.num.min(frame.len(), out.len()), total)
     let i: u64 = 0u64
     while i + 3u64 < n {
-        out[i] = (sb + frame[i].to_f32() * inv).to_u8()
-        out[i + 1u64] = (sg + frame[i + 1u64].to_f32() * inv).to_u8()
-        out[i + 2u64] = (sr + frame[i + 2u64].to_f32() * inv).to_u8()
+        out[i] = lut_b[frame[i].to_u64()]
+        out[i + 1u64] = lut_g[frame[i + 1u64].to_u64()]
+        out[i + 2u64] = lut_r[frame[i + 2u64].to_u64()]
         out[i + 3u64] = 255u8
         i += 4u64
     }
+}
+
+pub fn build_shaded(frame: [u8], w: i32, h: i32, shade: biopsy.core.palette.Rgba) -> Vec<u8> {
+    let out = Vec.filled<u8>(frame.len(), 0u8)
+    build_shaded_into(frame, mut out, w, h, shade)
     out
 }
 
-pub fn new_state(
+pub fn new_state_into(
     bounds: biopsy.core.geometry.PixelRect,
     move monitors: Vec<biopsy.core.geometry.PixelRect>,
     move frame: Vec<u8>,
+    move shaded: Vec<u8>,
     start_mode: biopsy.core.mode.Mode,
     start_tool: biopsy.core.mode.Tool,
     cursor_x: i32,
     cursor_y: i32,
-    theme_mode: biopsy.core.palette.ThemeMode,
+    theme: biopsy.core.palette.Palette,
     extra_tools: bool
 ) -> OverlayState {
-    let theme = biopsy.core.palette.for_mode(theme_mode)
-    let shaded = build_shaded(frame.view_of(), bounds.width, bounds.height, theme.shade)
     let first_mon = if monitors.len() > 0u64 { monitors[0u64] } else { bounds }
     let dock = biopsy.core.toolbar.toolbar_dock_for(cursor_y, first_mon)
     OverlayState {
@@ -143,6 +204,22 @@ pub fn new_state(
         pick_g: 0u8
         pick_b: 0u8
     }
+}
+
+pub fn new_state(
+    bounds: biopsy.core.geometry.PixelRect,
+    move monitors: Vec<biopsy.core.geometry.PixelRect>,
+    move frame: Vec<u8>,
+    start_mode: biopsy.core.mode.Mode,
+    start_tool: biopsy.core.mode.Tool,
+    cursor_x: i32,
+    cursor_y: i32,
+    theme_mode: biopsy.core.palette.ThemeMode,
+    extra_tools: bool
+) -> OverlayState {
+    let theme = biopsy.core.palette.for_mode(theme_mode)
+    let shaded = build_shaded(frame.view_of(), bounds.width, bounds.height, theme.shade)
+    new_state_into(bounds, move monitors, move frame, move shaded, start_mode, start_tool, cursor_x, cursor_y, theme, extra_tools)
 }
 
 fn current_monitor(st: OverlayState) -> biopsy.core.geometry.PixelRect {
@@ -557,18 +634,33 @@ fn confirm_color(mut st: OverlayState) {
     st.done = true
 }
 
-/// Runs the live interactive Win32 overlay loop until selection or cancel.
-pub fn run_overlay(
+/// Runs the live interactive Win32 overlay reusing pre-allocated `WarmOverlayBuffers`
+/// and a pre-registered window class (renders first, then shows and paints once synchronously).
+pub fn run_overlay_warm(
     bounds: biopsy.core.geometry.PixelRect,
     move monitors: Vec<biopsy.core.geometry.PixelRect>,
-    move frame: Vec<u8>,
     start_mode: biopsy.core.mode.Mode,
     start_tool: biopsy.core.mode.Tool,
     fp: biopsy.ui.dib_surface.FontPack,
+    theme: biopsy.core.palette.Palette,
     extra_tools: bool,
-    offscreen: bool
+    offscreen: bool,
+    mut bufs: WarmOverlayBuffers
 ) -> OverlayOutcome needs { biopsy.platform.win32.Win32, biopsy.platform.win32_ui.WinUi, biopsy.ui.dib_surface.GdiText, std.Unsafe } {
-    biopsy.platform.win32_ui.register_class("biopsy.overlay", biopsy.platform.win32_ui.CS_HREDRAW | biopsy.platform.win32_ui.CS_VREDRAW)
+    let _resized = ensure_warm_buffers(mut bufs, bounds.width, bounds.height)
+    let (cx, cy) = biopsy.platform.win32_ui.cursor_pos()
+    build_shaded_into(bufs.full.view_of(), mut bufs.shaded, bounds.width, bounds.height, theme.shade)
+    let st = new_state_into(bounds, move monitors, move bufs.full, move bufs.shaded, start_mode, start_tool, cx, cy, theme, extra_tools)
+    if start_mode == biopsy.core.mode.Mode.Window {
+        st.windows = biopsy.platform.win32.visible_window_rects(bounds)
+        st.windows_loaded = true
+    }
+
+    let canvas = biopsy.ui.canvas.Canvas { width: bounds.width, height: bounds.height, pixels: move bufs.canvas }
+    let surf = bufs.surf
+    render_frame(mut st, mut canvas, fp)
+    biopsy.ui.dib_surface.upload_canvas(surf, canvas)
+
     let cls_w = biopsy.platform.win32.utf16_nul("biopsy.overlay")
     let title_w = biopsy.platform.win32.utf16_nul("biopsy")
     let hinst = biopsy.platform.win32_ui.WinUi.get_module_handle_w(0u64)
@@ -594,6 +686,9 @@ pub fn run_overlay(
         0u64
     )
     if hwnd == 0u64 {
+        bufs.full = move st.frame
+        bufs.shaded = move st.shaded
+        bufs.canvas = move canvas.pixels
         return OverlayOutcome {
             accepted: false
             rect: biopsy.core.geometry.PixelRect { left: 0i32, top: 0i32, width: 0i32, height: 0i32 }
@@ -602,18 +697,6 @@ pub fn run_overlay(
     }
     defer { let _ = biopsy.platform.win32_ui.WinUi.destroy_window(hwnd) }
     biopsy.platform.win32.disable_dwm_transitions(hwnd)
-
-    let (cx, cy) = biopsy.platform.win32_ui.cursor_pos()
-    let theme_mode = biopsy.platform.win32.system_theme_mode()
-    let st = new_state(bounds, move monitors, move frame, start_mode, start_tool, cx, cy, theme_mode, extra_tools)
-    if start_mode == biopsy.core.mode.Mode.Window {
-        st.windows = biopsy.platform.win32.visible_window_rects(bounds)
-        st.windows_loaded = true
-    }
-
-    let surf = biopsy.ui.dib_surface.create_surface(bounds.width, bounds.height)
-    defer { biopsy.ui.dib_surface.free_surface(mut surf) }
-    let canvas = biopsy.ui.canvas.new_canvas(bounds.width, bounds.height)
 
     let slot_mem = biopsy.platform.win32_ui.WinUi.global_alloc(0x0040u32, 600u64)
     defer { biopsy.platform.win32_ui.free_mem(slot_mem) }
@@ -627,17 +710,14 @@ pub fn run_overlay(
         let _ = biopsy.platform.win32_ui.WinUi.set_window_long_ptr_w(hwnd, biopsy.platform.win32_ui.GWLP_USERDATA, slot_mem.to_i64())
     }
 
-    render_frame(mut st, mut canvas, fp)
-    biopsy.ui.dib_surface.upload_canvas(surf, canvas)
     if offscreen {
         let _ = biopsy.platform.win32_ui.WinUi.show_window(hwnd, biopsy.platform.win32_ui.SW_SHOWNOACTIVATE)
     } else {
         let _ = biopsy.platform.win32_ui.WinUi.show_window(hwnd, biopsy.platform.win32_ui.SW_SHOW)
-        let _ = biopsy.platform.win32_ui.WinUi.set_window_pos(hwnd, biopsy.platform.win32_ui.HWND_TOPMOST, 0i32, 0i32, 0i32, 0i32, biopsy.platform.win32_ui.SWP_NOMOVE | biopsy.platform.win32_ui.SWP_NOSIZE | biopsy.platform.win32_ui.SWP_SHOWWINDOW)
+        let _ = biopsy.platform.win32_ui.WinUi.update_window(hwnd)
         let _ = biopsy.platform.win32_ui.WinUi.set_foreground_window(hwnd)
         let _ = biopsy.platform.win32_ui.WinUi.set_focus(hwnd)
     }
-    biopsy.platform.win32_ui.blit_to_window(hwnd, surf.dc, bounds.width, bounds.height)
 
     let msg = Vec.filled<u8>(48u64, 0u8)
     while !st.done {
@@ -782,6 +862,9 @@ pub fn run_overlay(
         }
     }
 
+    bufs.full = move st.frame
+    bufs.shaded = move st.shaded
+    bufs.canvas = move canvas.pixels
     OverlayOutcome {
         accepted: st.accepted
         rect: st.result_rect
@@ -792,6 +875,31 @@ pub fn run_overlay(
         g: st.pick_g
         b: st.pick_b
     }
+}
+
+/// Convenience wrapper for callers that don't keep warm buffers alive between snips.
+pub fn run_overlay(
+    bounds: biopsy.core.geometry.PixelRect,
+    move monitors: Vec<biopsy.core.geometry.PixelRect>,
+    move frame: Vec<u8>,
+    start_mode: biopsy.core.mode.Mode,
+    start_tool: biopsy.core.mode.Tool,
+    fp: biopsy.ui.dib_surface.FontPack,
+    extra_tools: bool,
+    offscreen: bool
+) -> OverlayOutcome needs { biopsy.platform.win32.Win32, biopsy.platform.win32_ui.WinUi, biopsy.ui.dib_surface.GdiText, std.Unsafe } {
+    let bufs = WarmOverlayBuffers {
+        width: bounds.width
+        height: bounds.height
+        full: move frame
+        shaded: Vec.filled<u8>(bounds.width.to_u64() * bounds.height.to_u64() * 4u64, 0u8)
+        canvas: Vec.filled<u8>(bounds.width.to_u64() * bounds.height.to_u64() * 4u64, 0u8)
+        surf: biopsy.ui.dib_surface.create_surface(bounds.width, bounds.height)
+    }
+    defer { free_warm_buffers(mut bufs) }
+    biopsy.platform.win32_ui.register_class("biopsy.overlay", biopsy.platform.win32_ui.CS_HREDRAW | biopsy.platform.win32_ui.CS_VREDRAW)
+    let theme = biopsy.core.palette.for_mode(biopsy.platform.win32.system_theme_mode())
+    run_overlay_warm(bounds, move monitors, start_mode, start_tool, fp, theme, extra_tools, offscreen, mut bufs)
 }
 
 /// Renders an offscreen `overlay.png` preview using the exact same drawing pipeline.

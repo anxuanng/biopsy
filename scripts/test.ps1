@@ -95,7 +95,7 @@ try {
 
     $null = Invoke-Stage "blood build ($modeLabel)" {
         if ($Release) {
-            blood build --release -o $Exe
+            blood build --release --lto full -o $Exe
         } else {
             blood build -o $Exe
         }

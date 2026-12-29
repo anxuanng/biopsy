@@ -301,6 +301,21 @@ fn cmd_bench(args: [str]) needs { std.sys.Stdio, biopsy.platform.win32.Win32, bi
         let last = rounds - 1u64
         write_out("bench dxgi ${rect.width}x${rect.height} ($rounds rounds, outputs=${dxgi.outputs.len()})\n")?
         write_out("  dxgi_ms:    median=${fmt_ns_as_ms(dx_times[mid])} min=${fmt_ns_as_ms(dx_times[0u64])} max=${fmt_ns_as_ms(dx_times[last])}\n")?
+
+        let shaded_buf = Vec.filled<u8>(out_bgra.len(), 0u8)
+        let theme = biopsy.core.palette.for_mode(biopsy.core.palette.ThemeMode.Light)
+        biopsy.ui.overlay.build_shaded_into(out_bgra.view_of(), mut shaded_buf, rect.width, rect.height, theme.shade)
+        let sh_times: Vec<u64> = Vec.with_capacity(rounds)
+        let s: u64 = 0u64
+        while s < rounds {
+            let t0 = std.perf.now_ns()
+            biopsy.ui.overlay.build_shaded_into(out_bgra.view_of(), mut shaded_buf, rect.width, rect.height, theme.shade)
+            let t1 = std.perf.now_ns()
+            sh_times.push(t1 - t0)
+            s += 1u64
+        }
+        sh_times.sort()
+        write_out("  shade_ms:   median=${fmt_ns_as_ms(sh_times[mid])} min=${fmt_ns_as_ms(sh_times[0u64])} max=${fmt_ns_as_ms(sh_times[last])}\n")?
     }
 
     let _warm = biopsy.platform.win32.capture_rect(rect)?

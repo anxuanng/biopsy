@@ -144,10 +144,16 @@ fn f32_sqrt(v: f32) -> f32 {
 fn rounded_sdf(px: f32, py: f32, cx: f32, cy: f32, hw: f32, hh: f32, r: f32) -> f32 {
     let dx = f32_abs(px - cx) - (hw - r)
     let dy = f32_abs(py - cy) - (hh - r)
-    let ox = if dx > 0.0f32 { dx } else { 0.0f32 }
-    let oy = if dy > 0.0f32 { dy } else { 0.0f32 }
-    let inside = std.num.min(std.num.max(dx, dy), 0.0f32)
-    f32_sqrt(ox * ox + oy * oy) + inside - r
+    if dx <= 0.0f32 && dy <= 0.0f32 {
+        return std.num.max(dx, dy) - r
+    }
+    if dx <= 0.0f32 {
+        return dy - r
+    }
+    if dy <= 0.0f32 {
+        return dx - r
+    }
+    f32_sqrt(dx * dx + dy * dy) - r
 }
 
 pub fn fill_rounded_rect(mut c: Canvas, x: f32, y: f32, w: f32, h: f32, radius: f32, col: biopsy.core.palette.Rgba) {
@@ -194,16 +200,21 @@ pub fn stroke_rounded_rect(mut c: Canvas, x: f32, y: f32, w: f32, h: f32, radius
     let y0 = std.num.max(y.to_i32() - 2i32, 0i32)
     let x1 = std.num.min((x + w).to_i32() + 3i32, c.width)
     let y1 = std.num.min((y + h).to_i32() + 3i32, c.height)
+    let skip_x = hw - r - thickness - 1.5f32
+    let skip_y = hh - r - thickness - 1.5f32
     let py = y0
     while py < y1 {
         let fpy = py.to_f32() + 0.5f32
+        let in_skip_y = skip_y > 0.0f32 && f32_abs(fpy - cy) < skip_y
         let px = x0
         while px < x1 {
             let fpx = px.to_f32() + 0.5f32
-            let d = f32_abs(rounded_sdf(fpx, fpy, cx, cy, hw, hh, r) + half_t) - half_t
-            if d < 0.5f32 {
-                let cov = std.num.clamp(0.5f32 - d, 0.0f32, 1.0f32)
-                blend_px_at(mut c, px, py, col.red, col.green, col.blue, col.alpha * cov)
+            if !(in_skip_y && skip_x > 0.0f32 && f32_abs(fpx - cx) < skip_x) {
+                let d = f32_abs(rounded_sdf(fpx, fpy, cx, cy, hw, hh, r) + half_t) - half_t
+                if d < 0.5f32 {
+                    let cov = std.num.clamp(0.5f32 - d, 0.0f32, 1.0f32)
+                    blend_px_at(mut c, px, py, col.red, col.green, col.blue, col.alpha * cov)
+                }
             }
             px += 1i32
         }

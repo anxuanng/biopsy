@@ -240,7 +240,7 @@ pub fn try_capture_output(mut cap: DxgiCapturer, index: u64, mut out_bgra: Vec<u
 
     let got_fresh = false
     let tries: u32 = 0u32
-    let timeout: u32 = 40u32
+    let timeout: u32 = if out.has_frame { 0u32 } else { 40u32 }
     while tries < 8u32 {
         let resource: u64 = 0u64
         let hr = biopsy.platform.com.Com.call_acquire_next_frame(fp_acq, out.dupl, timeout, mut frame_info.slice_mut(0u64, 48u64), mut resource)
@@ -302,4 +302,121 @@ pub fn try_capture_output(mut cap: DxgiCapturer, index: u64, mut out_bgra: Vec<u
     biopsy.platform.com.Com.call_unmap(fp_unmap, cap.context, out.staging, 0u32)
     biopsy.core.image_ops.force_opaque_bgra(mut out_bgra)
     true
+}
+
+/// Captures output `index` directly into a full virtual-desktop buffer at `(dst_x, dst_y)`.
+/// When `has_frame` is true and no new DXGI frame arrived (and `!force_readback`), returns `true`
+/// immediately without touching GPU->CPU memory because `dst_bgra` already holds that output.
+pub fn try_capture_output_into(
+    mut cap: DxgiCapturer,
+    index: u64,
+    mut dst_bgra: Vec<u8>,
+    dst_stride: u64,
+    dst_x: u64,
+    dst_y: u64,
+    force_readback: bool
+) -> bool needs { DxgiApi, biopsy.platform.com.Com, std.Unsafe } {
+    if !cap.ready || index >= cap.outputs.len() {
+        return false
+    }
+    let out = cap.outputs[index]
+    let row_bytes = out.width.to_u64() * 4u64
+    let h = out.height.to_u64()
+    if dst_bgra.len() < (dst_y + h - 1u64) * dst_stride + dst_x * 4u64 + row_bytes {
+        return false
+    }
+    let frame_info = Vec.filled<u8>(48u64, 0u8)
+    let tex_iid = iid_d3d11_texture2d()
+    let fp_acq = biopsy.platform.com.vtable_slot(out.dupl, 8u64)
+    let fp_rel = biopsy.platform.com.vtable_slot(out.dupl, 14u64)
+    let fp_copy = biopsy.platform.com.vtable_slot(cap.context, 47u64)
+    let fp_map = biopsy.platform.com.vtable_slot(cap.context, 14u64)
+    let fp_unmap = biopsy.platform.com.vtable_slot(cap.context, 15u64)
+
+    let got_fresh = false
+    let tries: u32 = 0u32
+    let timeout: u32 = if out.has_frame { 0u32 } else { 40u32 }
+    while tries < 8u32 {
+        let resource: u64 = 0u64
+        let hr = biopsy.platform.com.Com.call_acquire_next_frame(fp_acq, out.dupl, timeout, mut frame_info.slice_mut(0u64, 48u64), mut resource)
+        if hr == DXGI_ERROR_WAIT_TIMEOUT {
+            break
+        }
+        if hr == DXGI_ERROR_ACCESS_LOST {
+            cap.ready = false
+            return false
+        }
+        if hr < 0i32 || resource == 0u64 {
+            break
+        }
+        let tex = biopsy.platform.com.query_interface(resource, tex_iid.view_of())
+        biopsy.platform.com.release(resource)
+        if tex != 0u64 {
+            biopsy.platform.com.Com.call_copy_resource(fp_copy, cap.context, out.staging, tex)
+            biopsy.platform.com.release(tex)
+            got_fresh = true
+        }
+        let _ = biopsy.platform.com.Com.call_release_frame(fp_rel, out.dupl)
+        timeout = 0u32
+        tries += 1u32
+    }
+
+    if got_fresh {
+        cap.outputs[index] = OutputDup {
+            rect: out.rect, dupl: out.dupl, staging: out.staging,
+            width: out.width, height: out.height, has_frame: true
+        }
+    } else if out.has_frame && !force_readback {
+        return true
+    } else if !out.has_frame {
+        return false
+    }
+
+    let mapped = Vec.filled<u8>(16u64, 0u8)
+    let hr_map = biopsy.platform.com.Com.call_map(fp_map, cap.context, out.staging, 0u32, D3D11_MAP_READ, 0u32, mut mapped.slice_mut(0u64, 16u64))
+    if hr_map < 0i32 {
+        return false
+    }
+    let data_ptr = read_u64_le(mapped.view_of(), 0u64)
+    let row_pitch = read_u32_le(mapped.view_of(), 8u64).to_u64()
+    if data_ptr == 0u64 {
+        biopsy.platform.com.Com.call_unmap(fp_unmap, cap.context, out.staging, 0u32)
+        return false
+    }
+    if row_pitch == row_bytes && dst_stride == row_bytes && dst_x == 0u64 && dst_y == 0u64 {
+        DxgiApi.rtl_copy_slice(mut dst_bgra.slice_mut(0u64, row_bytes * h), data_ptr, row_bytes * h)
+    } else {
+        let y: u64 = 0u64
+        while y < h {
+            let dst_off = (dst_y + y) * dst_stride + dst_x * 4u64
+            DxgiApi.rtl_copy_slice(mut dst_bgra.slice_mut(dst_off, dst_off + row_bytes), data_ptr + y * row_pitch, row_bytes)
+            y += 1u64
+        }
+    }
+    biopsy.platform.com.Com.call_unmap(fp_unmap, cap.context, out.staging, 0u32)
+    true
+}
+
+/// Pre-warms every DXGI output into `full_buf` so the first snip pays zero cold-start readback.
+pub fn prime_into(
+    mut cap: DxgiCapturer,
+    mut full_buf: Vec<u8>,
+    bounds: biopsy.core.geometry.PixelRect
+) -> bool needs { DxgiApi, biopsy.platform.com.Com, std.Unsafe } {
+    if !cap.ready {
+        return false
+    }
+    let dst_stride = bounds.width.to_u64() * 4u64
+    let all_ok = true
+    let oi: u64 = 0u64
+    while oi < cap.outputs.len() {
+        let o = cap.outputs[oi]
+        let ox = (o.rect.left - bounds.left).to_u64()
+        let oy = (o.rect.top - bounds.top).to_u64()
+        if !try_capture_output_into(mut cap, oi, mut full_buf, dst_stride, ox, oy, true) {
+            all_ok = false
+        }
+        oi += 1u64
+    }
+    all_ok
 }
