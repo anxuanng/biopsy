@@ -56,6 +56,24 @@ test "toolbar_dock_proximity_and_kbd_chips" {
     assert(biopsy.core.toolbar.kbd_chip_width(20.0f32, 1.0f32) == 30.0f32)
 }
 
+test "toolbar_dodges_to_opposite_edge_while_dragging" {
+    let mon = biopsy.core.geometry.PixelRect { left: 0i32, top: 0i32, width: 1920i32, height: 1080i32 }
+    let top = biopsy.core.toolbar.ToolbarDock.Top
+    let bottom = biopsy.core.toolbar.ToolbarDock.Bottom
+    // Cursor near top forces Bottom, cursor near bottom forces Top.
+    assert(biopsy.core.toolbar.dodge_dock_for_drag(top, 80i32, 80i32, 200i32, mon, 140i32) == bottom)
+    assert(biopsy.core.toolbar.dodge_dock_for_drag(bottom, 1000i32, 800i32, 1000i32, mon, 140i32) == top)
+    // Hysteresis in middle keeps current dock.
+    assert(biopsy.core.toolbar.dodge_dock_for_drag(top, 500i32, 300i32, 600i32, mon, 140i32) == top)
+    assert(biopsy.core.toolbar.dodge_dock_for_drag(bottom, 500i32, 300i32, 600i32, mon, 140i32) == bottom)
+    // Selection overlapping current edge flips to opposite edge even if cursor is in the middle.
+    assert(biopsy.core.toolbar.dodge_dock_for_drag(top, 500i32, 60i32, 500i32, mon, 140i32) == bottom)
+    assert(biopsy.core.toolbar.dodge_dock_for_drag(bottom, 500i32, 500i32, 1020i32, mon, 140i32) == top)
+    // Selection spanning both edges keeps current dock without jitter.
+    assert(biopsy.core.toolbar.dodge_dock_for_drag(top, 500i32, 60i32, 1020i32, mon, 140i32) == top)
+    assert(biopsy.core.toolbar.dodge_dock_for_drag(bottom, 500i32, 60i32, 1020i32, mon, 140i32) == bottom)
+}
+
 test "settings_round_trip_and_legacy_particles" {
     let s = biopsy.core.settings.Settings {
         default_mode: biopsy.core.mode.Mode.Window

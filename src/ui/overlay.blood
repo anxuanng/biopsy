@@ -334,10 +334,14 @@ fn draw_toolbar(mut st: OverlayState, mut c: biopsy.ui.canvas.Canvas, fp: biopsy
 
     let cur_lx = (st.cursor_x - st.bounds.left).to_f32()
     let cur_ly = (st.cursor_y - st.bounds.top).to_f32()
-    let ghost = biopsy.core.toolbar.near_bar(bar_x, bar_y, bar_x + total_w, bar_y + bar_h, cur_lx, cur_ly, 48.0f32)
-    let panel_a = if ghost { 0.22f32 } else { 1.0f32 }
-    let text_a = if ghost { 0.30f32 } else { 1.0f32 }
-    let hovered = hit_test_bar(st, cur_lx, cur_ly)
+    let ghost = if st.dragging {
+        false
+    } else {
+        biopsy.core.toolbar.near_bar(bar_x, bar_y, bar_x + total_w, bar_y + bar_h, cur_lx, cur_ly, 48.0f32)
+    }
+    let panel_a = if st.dragging { 0.34f32 } else if ghost { 0.22f32 } else { 1.0f32 }
+    let text_a = if st.dragging { 0.42f32 } else if ghost { 0.30f32 } else { 1.0f32 }
+    let hovered = if st.dragging { -1i32 } else { hit_test_bar(st, cur_lx, cur_ly) }
 
     let p = st.theme
     biopsy.ui.canvas.draw_glass_pill(mut c, bar_x, bar_y, total_w, bar_h, bar_h * 0.5f32, p, panel_a)
@@ -390,7 +394,11 @@ fn draw_toolbar(mut st: OverlayState, mut c: biopsy.ui.canvas.Canvas, fp: biopsy
         bx += bw + gap
         idx += 1i32
     }
-    st.hits = move new_hits
+    if st.dragging {
+        st.hits = []
+    } else {
+        st.hits = move new_hits
+    }
 }
 
 fn draw_selection_frame(mut c: biopsy.ui.canvas.Canvas, r: biopsy.core.geometry.PixelRect, ox: i32, oy: i32, p: biopsy.core.palette.Palette) {
@@ -501,9 +509,12 @@ pub fn render_frame(mut st: OverlayState, mut c: biopsy.ui.canvas.Canvas, fp: bi
         biopsy.ui.canvas.draw_dashed_hline(mut c, mon.left - st.bounds.left, mon.left + mon.width - st.bounds.left, cy, 4i32, 4i32, st.theme.crosshair)
         biopsy.ui.canvas.draw_dashed_vline(mut c, cx, mon.top - st.bounds.top, mon.top + mon.height - st.bounds.top, 4i32, 4i32, st.theme.crosshair)
     }
-    if !st.dragging {
-        draw_toolbar(mut st, mut c, fp)
+    if st.dragging {
+        let sel_top = match hole { .Some(r) => r.top, .None => st.cursor_y }
+        let sel_bottom = match hole { .Some(r) => r.top + r.height, .None => st.cursor_y }
+        st.dock = biopsy.core.toolbar.dodge_dock_for_drag(st.dock, st.cursor_y, sel_top, sel_bottom, current_monitor(st), 140i32)
     }
+    draw_toolbar(mut st, mut c, fp)
     let pi: u64 = 0u64
     while pi < st.particles.items.len() {
         let pt = st.particles.items[pi]

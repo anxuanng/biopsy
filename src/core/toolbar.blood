@@ -22,6 +22,35 @@ pub fn flip_dock(dock: ToolbarDock) -> ToolbarDock {
     }
 }
 
+/// While actively dragging, dodges the toolbar to the opposite edge when the cursor or selection
+/// enters the active edge band, keeping hysteresis in the middle to prevent jitter.
+pub fn dodge_dock_for_drag(
+    current: ToolbarDock,
+    cursor_y: i32,
+    sel_top: i32,
+    sel_bottom: i32,
+    monitor: biopsy.core.geometry.PixelRect,
+    band_px: i32
+) -> ToolbarDock {
+    let top_limit = monitor.top + band_px
+    let bottom_limit = monitor.top + monitor.height - band_px
+    let near_top = cursor_y < top_limit
+    let near_bottom = cursor_y > bottom_limit
+    if near_top && !near_bottom {
+        return ToolbarDock.Bottom
+    }
+    if near_bottom && !near_top {
+        return ToolbarDock.Top
+    }
+    if current == ToolbarDock.Top && sel_top < top_limit && sel_bottom <= bottom_limit {
+        return ToolbarDock.Bottom
+    }
+    if current == ToolbarDock.Bottom && sel_bottom > bottom_limit && sel_top >= top_limit {
+        return ToolbarDock.Top
+    }
+    current
+}
+
 /// Returns true when `(px, py)` falls inside the bar expanded by `margin` on all four sides.
 pub fn near_bar(left: f32, top: f32, right: f32, bottom: f32, px: f32, py: f32, margin: f32) -> bool {
     px >= left - margin && px <= right + margin && py >= top - margin && py <= bottom + margin
