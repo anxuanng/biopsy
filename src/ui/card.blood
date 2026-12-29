@@ -5,12 +5,12 @@ namespace biopsy.ui.card
 /// 4 easy equal-width action pills (`edit`, `pin`, `copy`, `folder`), discreet `×` close,
 /// subtle 2 px countdown bar, smart hover pause, OS rounded corners + shadow, and
 /// instant zero-ghosting dismissal (`SW_HIDE` + `DwmFlush` x2).
-pub const CARD_W: i32 = 276i32
-pub const CARD_H: i32 = 196i32
+pub const CARD_W: i32 = 304i32
+pub const CARD_H: i32 = 204i32
 pub const PREVIEW_X: i32 = 12i32
 pub const PREVIEW_Y: i32 = 12i32
-pub const PREVIEW_W: i32 = 252i32
-pub const PREVIEW_H: i32 = 124i32
+pub const PREVIEW_W: i32 = 280i32
+pub const PREVIEW_H: i32 = 132i32
 
 @derive(Copy)
 pub struct CardHit {
@@ -131,9 +131,11 @@ fn draw_action_btn(
     let fg = if hovered && primary { p.accent_fg } else { p.text }
     biopsy.ui.canvas.fill_rounded_rect(mut c, x.to_f32(), y.to_f32(), w.to_f32(), h.to_f32(), 8.0f32, fill)
     biopsy.ui.canvas.stroke_rounded_rect(mut c, x.to_f32(), y.to_f32(), w.to_f32(), h.to_f32(), 8.0f32, 1.0f32, if hovered && primary { p.accent } else { p.rule })
-    let icon_cx = x + 13i32
-    biopsy.ui.canvas.draw_icon(mut c, icon_kind, icon_cx.to_f32(), (y + h / 2i32).to_f32(), fg)
-    biopsy.ui.dib_surface.draw_text(fp, mut c, fp.ui_regular, label, x + 22i32, y, w - 24i32, h, fg, false)
+    let (lw, _) = biopsy.ui.dib_surface.measure_text(fp, fp.ui_regular, label)
+    let group_w = 14i32 + 5i32 + lw
+    let start_x = x + std.num.max((w - group_w) / 2i32, 6i32)
+    biopsy.ui.canvas.draw_icon(mut c, icon_kind, (start_x + 7i32).to_f32(), (y + h / 2i32).to_f32(), fg)
+    biopsy.ui.dib_surface.draw_text(fp, mut c, fp.ui_regular, label, start_x + 19i32, y, lw + 6i32, h, fg, false)
 }
 
 pub fn render_card(
@@ -161,8 +163,8 @@ pub fn render_card(
         let rgb_s = "RGB(${data.cr}, ${data.cg}, ${data.cb})"
         biopsy.ui.dib_surface.draw_text(fp, mut c, fp.mono, rgb_s, PREVIEW_X, PREVIEW_Y + 64i32, PREVIEW_W, 20i32, biopsy.ui.canvas.scale_alpha(txt_col, 0.85f32), true)
     } else if data.thumb_w > 0i32 && data.thumb_h > 0i32 && data.thumb.len() >= 4u64 {
-        let fit = aspect_fit(data.thumb_w, data.thumb_h, PREVIEW_W - 4i32, PREVIEW_H - 4i32)
-        draw_area_thumbnail(mut c, data, PREVIEW_X + 2i32 + fit.left, PREVIEW_Y + 2i32 + fit.top, fit.width, fit.height)
+        let fit = aspect_fit(data.thumb_w, data.thumb_h, PREVIEW_W, PREVIEW_H)
+        draw_area_thumbnail(mut c, data, PREVIEW_X + fit.left, PREVIEW_Y + fit.top, fit.width, fit.height)
     } else {
         biopsy.ui.canvas.draw_biopsy_mark(mut c, (PREVIEW_X + PREVIEW_W / 2i32).to_f32(), (PREVIEW_Y + PREVIEW_H / 2i32).to_f32(), 28.0f32, p.text_dim)
     }
@@ -206,7 +208,7 @@ pub fn render_card(
     hits.push(CardHit { x: x1, y: row_y, w: btn_w, h: row_h, action: 2i32 })
 
     let x2 = x1 + btn_w + gap
-    draw_action_btn(mut c, fp, p, x2, row_y, btn_w, row_h, 0i32, "copy", hovered_action == 3i32, false)
+    draw_action_btn(mut c, fp, p, x2, row_y, btn_w, row_h, 11i32, "copy", hovered_action == 3i32, false)
     hits.push(CardHit { x: x2, y: row_y, w: btn_w, h: row_h, action: 3i32 })
 
     let x3 = x2 + btn_w + gap
@@ -224,32 +226,120 @@ pub fn render_card(
     hits
 }
 
-/// Instantly hides and flushes any open result card so an immediate repeat snip never captures it.
-pub fn dismiss_card(hwnd: u64) needs { biopsy.platform.win32.Win32, biopsy.platform.win32_ui.WinUi } {
-    if hwnd != 0u64 {
-        let _ = biopsy.platform.win32_ui.WinUi.show_window(hwnd, biopsy.platform.win32_ui.SW_HIDE)
-        let _ = biopsy.platform.win32_ui.WinUi.destroy_window(hwnd)
-        biopsy.platform.win32.dwm_flush()
-        biopsy.platform.win32.dwm_flush()
+pub struct CardWindow {
+    pub hwnd: u64
+    pub surf: biopsy.ui.dib_surface.WindowSurface
+    pub slot_mem: u64
+    pub hits: Vec<CardHit>
+    pub data: CardData
+    pub card_x: i32
+    pub card_y: i32
+    pub init_cx: i32
+    pub init_cy: i32
+    pub hovered_action: i32
+    pub remaining_ms: i32
+    pub path: str
+    pub pixels: Vec<u8>
+    pub img_w: i32
+    pub img_h: i32
+    pub active: bool
+}
+
+pub fn empty_card_window() -> CardWindow {
+    CardWindow {
+        hwnd: 0u64
+        surf: biopsy.ui.dib_surface.WindowSurface { dc: 0u64, bmp: 0u64, bits: 0u64, width: 0i32, height: 0i32 }
+        slot_mem: 0u64
+        hits: []
+        data: CardData { title: "", subtitle: "", path: "", thumb_w: 0i32, thumb_h: 0i32, thumb: [], has_color: false, cr: 0u8, cg: 0u8, cb: 0u8 }
+        card_x: 0i32, card_y: 0i32, init_cx: 0i32, init_cy: 0i32
+        hovered_action: 0i32, remaining_ms: 0i32
+        path: "", pixels: [], img_w: 0i32, img_h: 0i32, active: false
     }
 }
 
-pub fn show_card(data: CardData, fp: biopsy.ui.dib_surface.FontPack) -> (u64, Vec<CardHit>) needs { biopsy.platform.win32.Win32, biopsy.platform.win32_ui.WinUi, biopsy.ui.dib_surface.GdiText, std.Unsafe } {
+/// Instantly hides and frees any open result card (window, GDI DIB surface, slot memory)
+/// so repeated snips have zero ghosting and zero leaks.
+pub fn dismiss_card(mut cw: CardWindow) needs { biopsy.platform.win32.Win32, biopsy.platform.win32_ui.WinUi, biopsy.ui.dib_surface.GdiText } {
+    if cw.hwnd != 0u64 {
+        let _ = biopsy.platform.win32_ui.WinUi.show_window(cw.hwnd, biopsy.platform.win32_ui.SW_HIDE)
+        let _ = biopsy.platform.win32_ui.WinUi.destroy_window(cw.hwnd)
+        biopsy.platform.win32.dwm_flush()
+        biopsy.platform.win32.dwm_flush()
+        cw.hwnd = 0u64
+    }
+    biopsy.ui.dib_surface.free_surface(mut cw.surf)
+    if cw.slot_mem != 0u64 {
+        biopsy.platform.win32_ui.free_mem(cw.slot_mem)
+        cw.slot_mem = 0u64
+    }
+    cw.active = false
+    cw.hits = []
+}
+
+/// Ticks the 4.5s countdown bar, pauses while intentionally hovered (> 4 px moved),
+/// and highlights the hovered action button. Returns `true` when expired.
+pub fn tick_card(mut cw: CardWindow, fp: biopsy.ui.dib_surface.FontPack, dt_ms: i32) -> bool needs { biopsy.platform.win32.Win32, biopsy.platform.win32_ui.WinUi, biopsy.ui.dib_surface.GdiText, std.Unsafe } {
+    if !cw.active || cw.hwnd == 0u64 {
+        return false
+    }
+    let (cx, cy) = biopsy.platform.win32_ui.cursor_pos()
+    let lx = cx - cw.card_x
+    let ly = cy - cw.card_y
+    let inside = lx >= 0i32 && lx < CARD_W && ly >= 0i32 && ly < CARD_H
+    let moved = cursor_moved_for_hover(cw.init_cx, cw.init_cy, cx, cy)
+    let hovering = inside && moved
+    let new_hov = 0i32
+    if hovering {
+        let hi: u64 = 0u64
+        while hi < cw.hits.len() {
+            let h = cw.hits[hi]
+            if h.action != 6i32 && lx >= h.x && lx < h.x + h.w && ly >= h.y && ly < h.y + h.h {
+                new_hov = h.action
+                break
+            }
+            hi += 1u64
+        }
+    }
+    if !hovering {
+        cw.remaining_ms -= dt_ms
+    }
+    if cw.remaining_ms <= 0i32 {
+        return true
+    }
+    if new_hov != cw.hovered_action || !hovering {
+        cw.hovered_action = new_hov
+        let c = biopsy.ui.canvas.new_canvas(CARD_W, CARD_H)
+        let p = biopsy.core.palette.for_mode(biopsy.platform.win32.system_theme_mode())
+        let progress = cw.remaining_ms.to_f32() / 4500.0f32
+        cw.hits = render_card(mut c, cw.data, fp, p, cw.hovered_action, progress)
+        biopsy.ui.dib_surface.upload_canvas(cw.surf, c)
+        biopsy.platform.win32_ui.blit_to_window(cw.hwnd, cw.surf.dc, CARD_W, CARD_H)
+    }
+    false
+}
+
+pub fn show_card(move data: CardData, fp: biopsy.ui.dib_surface.FontPack, move path: str, move pixels: Vec<u8>, img_w: i32, img_h: i32, offscreen: bool) -> CardWindow needs { biopsy.platform.win32.Win32, biopsy.platform.win32_ui.WinUi, biopsy.ui.dib_surface.GdiText, std.Unsafe } {
     biopsy.platform.win32_ui.register_class("biopsy.card", biopsy.platform.win32_ui.CS_HREDRAW | biopsy.platform.win32_ui.CS_VREDRAW)
     let cls_w = biopsy.platform.win32.utf16_nul("biopsy.card")
     let title_w = biopsy.platform.win32.utf16_nul("biopsy card")
     let hinst = biopsy.platform.win32_ui.WinUi.get_module_handle_w(0u64)
     let mons = biopsy.platform.win32.list_monitors()
     let mon = mons[0u64].rect
-    let x = mon.left + mon.width - CARD_W - 18i32
-    let y = mon.top + mon.height - CARD_H - 60i32
+    let x = if offscreen { -32000i32 } else { mon.left + mon.width - CARD_W - 18i32 }
+    let y = if offscreen { -32000i32 } else { mon.top + mon.height - CARD_H - 60i32 }
+    let ex_style = if offscreen {
+        biopsy.platform.win32_ui.WS_EX_TOOLWINDOW | biopsy.platform.win32_ui.WS_EX_NOACTIVATE
+    } else {
+        biopsy.platform.win32_ui.WS_EX_TOPMOST | biopsy.platform.win32_ui.WS_EX_TOOLWINDOW | biopsy.platform.win32_ui.WS_EX_NOACTIVATE
+    }
     let hwnd = biopsy.platform.win32_ui.WinUi.create_window_ex_w(
-        biopsy.platform.win32_ui.WS_EX_TOPMOST | biopsy.platform.win32_ui.WS_EX_TOOLWINDOW | biopsy.platform.win32_ui.WS_EX_NOACTIVATE,
+        ex_style,
         cls_w.view_of(), title_w.view_of(), biopsy.platform.win32_ui.WS_POPUP,
         x, y, CARD_W, CARD_H, 0u64, 0u64, hinst, 0u64
     )
     if hwnd == 0u64 {
-        return (0u64, [])
+        return empty_card_window()
     }
     biopsy.platform.win32.disable_dwm_transitions(hwnd)
     biopsy.platform.win32.enable_dwm_rounded_corners(hwnd)
@@ -266,14 +356,22 @@ pub fn show_card(data: CardData, fp: biopsy.ui.dib_surface.FontPack) -> (u64, Ve
         let _ = biopsy.platform.win32_ui.WinUi.set_window_long_ptr_w(hwnd, biopsy.platform.win32_ui.GWLP_USERDATA, slot_mem.to_i64())
     }
     let _ = biopsy.platform.win32_ui.WinUi.show_window(hwnd, biopsy.platform.win32_ui.SW_SHOWNOACTIVATE)
-    let _ = biopsy.platform.win32_ui.WinUi.set_window_pos(hwnd, biopsy.platform.win32_ui.HWND_TOPMOST, x, y, CARD_W, CARD_H, biopsy.platform.win32_ui.SWP_NOACTIVATE | biopsy.platform.win32_ui.SWP_SHOWWINDOW)
+    if !offscreen {
+        let _ = biopsy.platform.win32_ui.WinUi.set_window_pos(hwnd, biopsy.platform.win32_ui.HWND_TOPMOST, x, y, CARD_W, CARD_H, biopsy.platform.win32_ui.SWP_NOACTIVATE | biopsy.platform.win32_ui.SWP_SHOWWINDOW)
+    }
     biopsy.platform.win32_ui.blit_to_window(hwnd, surf.dc, CARD_W, CARD_H)
-    (hwnd, move hits)
+    let (icx, icy) = biopsy.platform.win32_ui.cursor_pos()
+    CardWindow {
+        hwnd: hwnd, surf: move surf, slot_mem: slot_mem, hits: move hits, data: move data,
+        card_x: x, card_y: y, init_cx: icx, init_cy: icy,
+        hovered_action: 0i32, remaining_ms: 4500i32,
+        path: move path, pixels: move pixels, img_w: img_w, img_h: img_h, active: true
+    }
 }
 
 pub fn render_card_preview(fp: biopsy.ui.dib_surface.FontPack) -> (i32, i32, Vec<u8>) needs { biopsy.ui.dib_surface.GdiText, std.Unsafe } {
-    let tw = 240i32
-    let th = 135i32
+    let tw = 280i32
+    let th = 132i32
     let thumb = Vec.filled<u8>(tw.to_u64() * th.to_u64() * 4u64, 0u8)
     let y: i32 = 0i32
     while y < th {

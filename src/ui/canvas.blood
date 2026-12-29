@@ -428,9 +428,14 @@ pub fn draw_icon(mut c: Canvas, kind: i32, cx: f32, cy: f32, col: biopsy.core.pa
         draw_line_aa(mut c, cx - 3.2f32, cy - 3.8f32, cx + 3.2f32, cy - 3.8f32, 1.6f32, col)
         draw_line_aa(mut c, cx, cy - 3.8f32, cx, cy + 4.5f32, 1.4f32, col)
         draw_line_aa(mut c, cx - 4.0f32, cy + 0.5f32, cx + 4.0f32, cy + 0.5f32, 1.4f32, col)
-    } else {
+    } else if kind == 10i32 {
         // Folder
         stroke_rounded_rect(mut c, cx - s, cy - 3.2f32, s * 2.0f32, 7.6f32, 1.2f32, t, col)
         draw_line_aa(mut c, cx - s + 0.5f32, cy - 3.6f32, cx - 1.0f32, cy - 3.6f32, 1.6f32, col)
+    } else {
+        // Copy: two overlapping rounded sheets
+        stroke_rounded_rect(mut c, cx - 4.2f32, cy - 4.6f32, 6.4f32, 7.2f32, 1.1f32, 1.15f32, col)
+        fill_rounded_rect(mut c, cx - 1.6f32, cy - 2.0f32, 6.4f32, 7.2f32, 1.1f32, biopsy.core.palette.rgb(0xFFu8, 0xFFu8, 0xFFu8, 0.0f32))
+        stroke_rounded_rect(mut c, cx - 1.6f32, cy - 2.0f32, 6.4f32, 7.2f32, 1.1f32, 1.15f32, col)
     }
 }

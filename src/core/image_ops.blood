@@ -177,3 +177,19 @@ pub fn encode_jpeg_from_bgra(bgra: [u8], w: u32, h: u32, quality: u32) -> Vec<u8
     let img = image.Image { w: w, h: h, pixels: move rgba }
     image.jpeg_encode(img, quality)?
 }
+
+fn hex_nibble(v: u8) -> u8 {
+    if v < 10u8 { 48u8 + v } else { 55u8 + v }
+}
+
+pub fn rgb_hex(r: u8, g: u8, b: u8) -> str {
+    let buf = std.bytes.Bytes.with_capacity(7u64)
+    buf.push_byte(35u8)
+    buf.push_byte(hex_nibble(r >> 4u8))
+    buf.push_byte(hex_nibble(r & 0xFu8))
+    buf.push_byte(hex_nibble(g >> 4u8))
+    buf.push_byte(hex_nibble(g & 0xFu8))
+    buf.push_byte(hex_nibble(b >> 4u8))
+    buf.push_byte(hex_nibble(b & 0xFu8))
+    std.text.from_utf8(std.bytes.Bytes.into_vec(move buf)) ?? "#000000"
+}

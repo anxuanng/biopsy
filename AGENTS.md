@@ -15,7 +15,8 @@
 Ensure `blood` and Clang (`$BLOOD_CC`) are on `PATH`, then run:
 
 - Typecheck & ownership: `blood check`
-- Unit tests: `blood test`
+- Unit tests (fast native lane): `blood test --engine native`
+- Full fast offscreen suite (zero main-screen impact): `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test.ps1` (add `-Release` for optimized build)
 - Release binary: `blood build biopsy.main.main --release -o biopsy.exe`
 - Monitor check: `.\biopsy.exe screens --json`
 - Capture check: `.\biopsy.exe capture --rect 0,0,640,360 --no-clipboard --out test.png --json`

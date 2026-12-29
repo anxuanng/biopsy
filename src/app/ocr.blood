@@ -1,0 +1,44 @@
+namespace biopsy.app.ocr
+
+/// Extracts text from an image file using Windows 10/11 built-in `Windows.Media.Ocr`
+/// (zero external downloads or models required).
+fn escape_ps_single(s: str) -> str {
+    let out = std.text.with_capacity(std.text.len(s) + 4u64)
+    let i: u64 = 0u64
+    let n = std.text.len(s)
+    while i < n {
+        let b = std.text.byte(s, i)
+        if b == 39u8 {
+            std.text.push(mut out, "''")
+        } else {
+            let start = i
+            while i < n && std.text.byte(s, i) != 39u8 {
+                i += 1u64
+            }
+            std.text.push(mut out, s[start..i])
+            continue
+        }
+        i += 1u64
+    }
+    out
+}
+
+pub fn run_ocr(image_path: str) -> str needs { std.sys.Process, std.sys.Fs, biopsy.platform.win32.Win32 } fails { std.sys.IoError, std.sys.Nonzero } {
+    let abs = std.sys.Fs.resolve(image_path)?
+    let safe = escape_ps_single(abs)
+    let script = "Add-Type -AssemblyName System.Runtime.WindowsRuntime; $$null = [Windows.Storage.StorageFile,Windows.Storage,ContentType=WindowsRuntime]; $$null = [Windows.Graphics.Imaging.BitmapDecoder,Windows.Graphics.Imaging,ContentType=WindowsRuntime]; $$null = [Windows.Media.Ocr.OcrEngine,Windows.Foundation,ContentType=WindowsRuntime]; $$asTask = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $$_.Name -eq 'AsTask' -and $$_.GetParameters().Count -eq 1 -and $$_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' })[0]; function Await($$op, $$t) { $$asTask.MakeGenericMethod($$t).Invoke($$null, @($$op)).GetAwaiter().GetResult() }; $$file = Await ([Windows.Storage.StorageFile]::GetFileFromPathAsync('$safe')) ([Windows.Storage.StorageFile]); $$stream = Await ($$file.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream]); $$dec = Await ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($$stream)) ([Windows.Graphics.Imaging.BitmapDecoder]); $$bmp = Await ($$dec.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap]); $$eng = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages(); $$res = Await ($$eng.RecognizeAsync($$bmp)) ([Windows.Media.Ocr.OcrResult]); [Console]::OutputEncoding = [System.Text.Encoding]::UTF8; Write-Output $$res.Text"
+    let cmd = std.sys.Command {
+        program: "powershell.exe"
+        args: ["-NoProfile", "-NonInteractive", "-Command", script]
+        cwd: "."
+        stdout: std.sys.Stream.Capture
+        stderr: std.sys.Stream.Capture
+        timeout_ns: 20000000000u64
+    }
+    let out = std.sys.Process.run(cmd)?
+    let text = std.text.trim(out.stdout)
+    if std.text.len(text) > 0u64 {
+        let _ = biopsy.platform.win32.copy_text_to_clipboard(text)
+    }
+    text
+}

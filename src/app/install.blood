@@ -1,0 +1,89 @@
+namespace biopsy.app.install
+
+/// Pure path & IPC routing helpers (unit-tested without touching the live OS registry).
+pub fn install_target_exe(local_app_data: str) -> str {
+    "$local_app_data\\Programs\\biopsy\\biopsy.exe"
+}
+
+pub fn install_target_dir(local_app_data: str) -> str {
+    "$local_app_data\\Programs\\biopsy"
+}
+
+pub fn parse_ipc_verb(raw: str) -> (str, str) {
+    let trimmed = std.text.trim(raw)
+    let n = std.text.len(trimmed)
+    let i: u64 = 0u64
+    while i < n {
+        if std.text.byte(trimmed, i) == 32u8 {
+            return (trimmed[0u64..i].clone(), std.text.trim(trimmed[i + 1u64..n]))
+        }
+        i += 1u64
+    }
+    (trimmed, "")
+}
+
+pub fn install_self() needs { std.sys.Stdio, std.sys.Fs, std.sys.Process, biopsy.platform.win32.Win32, biopsy.platform.win32_ui.WinUi, std.Unsafe } fails { std.sys.IoError, std.sys.Nonzero } {
+    let lad = biopsy.platform.win32.env_var(c"LOCALAPPDATA")
+    if std.text.len(lad) == 0u64 {
+        fail std.sys.IoError { kind: std.sys.IoKind.NotFound, path: "LOCALAPPDATA unset" }
+    }
+    let dir = install_target_dir(lad)
+    let dst = install_target_exe(lad)
+    let src_dir = biopsy.platform.win32.exe_dir()
+    let src = "$src_dir\\biopsy.exe"
+    std.sys.Fs.make_dir_all(dir)?
+
+    // Stop any running biopsy daemon cleanly before overwriting.
+    let _ = biopsy.platform.win32_ui.send_ipc("biopsy.daemon", "quit")
+    let tries: i32 = 0i32
+    while tries < 20i32 {
+        let cls_w = biopsy.platform.win32.utf16_nul("biopsy.daemon")
+        if biopsy.platform.win32_ui.WinUi.find_window_w(cls_w.view_of(), 0u64) == 0u64 {
+            break
+        }
+        biopsy.platform.win32.sleep_ms(50u32)
+        tries += 1i32
+    }
+
+    let bytes = std.sys.Fs.read(src)?
+    let written = false
+    let attempt: i32 = 0i32
+    while attempt < 10i32 && !written {
+        let res: Option<u64> = try {
+            std.sys.Fs.write(dst, bytes)?
+            0u64
+        }
+        match res {
+            .Some(_) => { written = true }
+            .None => { biopsy.platform.win32.sleep_ms(80u32) }
+        }
+        attempt += 1i32
+    }
+    if !written {
+        fail std.sys.IoError { kind: std.sys.IoKind.Other { code: 32i32 }, path: dst }
+    }
+    let cmd = std.sys.Command {
+        program: "reg.exe"
+        args: ["add", "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run", "/v", "biopsy", "/t", "REG_SZ", "/d", "\"$dst\" daemon", "/f"]
+        cwd: "."
+        stdout: std.sys.Stream.Null
+        stderr: std.sys.Stream.Null
+        timeout_ns: 10000000000u64
+    }
+    let _ = std.sys.Process.run(cmd)?
+    std.sys.Stdio.write_out(std.bytes.of_str("installed $dst\n").view_of())?
+}
+
+pub fn uninstall_self() needs { std.sys.Stdio, std.sys.Process, biopsy.platform.win32_ui.WinUi, std.Unsafe } fails { std.sys.IoError } {
+    let _ = biopsy.platform.win32_ui.send_ipc("biopsy.daemon", "quit")
+    let cmd = std.sys.Command {
+        program: "reg.exe"
+        args: ["delete", "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run", "/v", "biopsy", "/f"]
+        cwd: "."
+        stdout: std.sys.Stream.Null
+        stderr: std.sys.Stream.Null
+        timeout_ns: 10000000000u64
+    }
+    let _res: Option<std.sys.Output> = try { std.sys.Process.run(cmd)? }
+    std.sys.Stdio.write_out(std.bytes.of_str("uninstalled biopsy startup hook\n").view_of())?
+}

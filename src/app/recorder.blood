@@ -1,0 +1,130 @@
+namespace biopsy.app.recorder
+
+/// Pure-Blood screen recorder & GIF exporter backed by `ffmpeg`.
+/// Captures frames via DXGI Desktop Duplication (GDI fallback) into a raw BGRA stream file,
+/// encodes clean H.264 `yuv420p` MP4, and deletes the temporary raw file immediately.
+pub fn even_rect(r: biopsy.core.geometry.PixelRect) -> biopsy.core.geometry.PixelRect {
+    let w = (r.width / 2i32) * 2i32
+    let h = (r.height / 2i32) * 2i32
+    biopsy.core.geometry.PixelRect {
+        left: r.left
+        top: r.top
+        width: std.num.max(w, 2i32)
+        height: std.num.max(h, 2i32)
+    }
+}
+
+pub fn record_area(
+    rect_in: biopsy.core.geometry.PixelRect,
+    seconds: u64,
+    fps: u32,
+    out_path: str
+) -> u64 needs { std.sys.Fs, std.sys.Process, std.os.Libc, biopsy.platform.win32.Win32, biopsy.platform.dxgi.DxgiApi, biopsy.platform.com.Com, std.Unsafe } fails { std.sys.IoError, std.sys.Nonzero } {
+    let rect = even_rect(rect_in)
+    let target_fps = std.num.clamp(fps, 5u32, 60u32)
+    let total_frames = std.num.max(seconds, 1u64) * target_fps.to_u64()
+    let frame_ns = 1000000000u64 / target_fps.to_u64()
+    let raw_path = "$out_path.raw"
+    let fd = std.sys.Fs.open(raw_path, std.sys.OpenHow.Truncate)?
+    defer {
+        let _r: Option<u64> = try {
+            std.sys.Fs.remove(raw_path)?
+            0u64
+        }
+    }
+    let write_failed = false
+
+    let dxgi = biopsy.platform.dxgi.init_capturer()
+    defer { biopsy.platform.dxgi.close_capturer(mut dxgi) }
+
+    // Find matching DXGI output if recording inside one monitor.
+    let match_out: i32 = -1i32
+    let oi: u64 = 0u64
+    while oi < dxgi.outputs.len() {
+        let o = dxgi.outputs[oi].rect
+        if rect.left >= o.left && rect.top >= o.top && rect.left + rect.width <= o.left + o.width && rect.top + rect.height <= o.top + o.height {
+            match_out = oi.to_i32()
+            break
+        }
+        oi += 1u64
+    }
+    let mon_buf: Vec<u8> = if match_out >= 0i32 {
+        let mo = dxgi.outputs[match_out.to_u64()]
+        Vec.filled<u8>(mo.width.to_u64() * mo.height.to_u64() * 4u64, 0u8)
+    } else {
+        []
+    }
+
+    let f: u64 = 0u64
+    let start_ns = std.perf.now_ns()
+    while f < total_frames {
+        let captured = false
+        if match_out >= 0i32 && dxgi.ready {
+            let mo = dxgi.outputs[match_out.to_u64()]
+            if biopsy.platform.dxgi.try_capture_output(mut dxgi, match_out.to_u64(), mut mon_buf) {
+                let crop = biopsy.core.image_ops.crop_bgra(
+                    mon_buf.view_of(),
+                    mo.width.to_u64(),
+                    (rect.left - mo.rect.left).to_u64(),
+                    (rect.top - mo.rect.top).to_u64(),
+                    rect.width.to_u64(),
+                    rect.height.to_u64()
+                )
+                let w_ok: Option<u64> = try { std.sys.Fs.write_all(fd, crop.view_of())?; 0u64 }
+                match w_ok { .Some(_) => { captured = true }, .None => { write_failed = true; break } }
+            }
+        }
+        if !captured {
+            let g_res: Option<Vec<u8>> = try { biopsy.platform.win32.capture_rect(rect)? }
+            match move g_res {
+                .Some(gdi) => {
+                    let w_ok2: Option<u64> = try { std.sys.Fs.write_all(fd, gdi.view_of())?; 0u64 }
+                    match w_ok2 { .Some(_) => {}, .None => { write_failed = true; break } }
+                }
+                .None => { write_failed = true; break }
+            }
+        }
+        f += 1u64
+        let due_ns = start_ns + f * frame_ns
+        let now_ns = std.perf.now_ns()
+        if due_ns > now_ns {
+            let wait_ms = ((due_ns - now_ns) / 1000000u64).to_u32()
+            if wait_ms > 0u32 {
+                biopsy.platform.win32.sleep_ms(wait_ms)
+            }
+        }
+    }
+    let _closed: Option<u64> = try {
+        std.os.close(move fd)?
+        0u64
+    }
+    if write_failed {
+        fail std.sys.IoError { kind: std.sys.IoKind.Other { code: 1i32 }, path: raw_path.clone() }
+    }
+
+    let size_arg = "${rect.width}x${rect.height}"
+    let fps_arg = "$target_fps"
+    let cmd = std.sys.Command {
+        program: "ffmpeg"
+        args: ["-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "bgra", "-s", size_arg, "-r", fps_arg, "-i", raw_path.clone(), "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", out_path.clone()]
+        cwd: "."
+        stdout: std.sys.Stream.Null
+        stderr: std.sys.Stream.Capture
+        timeout_ns: 120000000000u64
+    }
+    let _ = std.sys.Process.run(cmd)?
+    f
+}
+
+pub fn make_gif(input_mp4: str, out_gif: str, fps: u32, width: u32) needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let filt = "fps=$fps,scale=$width:-1:flags=lanczos,split[s0][s1];[s0]palettegen[p];[s1][p]paletteuse"
+    let cmd = std.sys.Command {
+        program: "ffmpeg"
+        args: ["-y", "-loglevel", "error", "-i", input_mp4.clone(), "-vf", filt, out_gif.clone()]
+        cwd: "."
+        stdout: std.sys.Stream.Null
+        stderr: std.sys.Stream.Capture
+        timeout_ns: 120000000000u64
+    }
+    let _ = std.sys.Process.run(cmd)?
+}

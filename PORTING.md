@@ -1,47 +1,36 @@
-# Porting roadmap (`oh-snap` Rust -> `biopsy` Blood)
+# Porting status (`oh-snap` Rust -> `biopsy` Blood)
 
-Module-by-module parity plan mapping the 88 source files of `oh-snap` into 5 ordered phases.
+Module parity between `oh-snap` (Rust) and `biopsy` (Blood v0.2.0 on Windows).
 
-## Phase 1: Pure core + Win32 live capture CLI (DONE - v0.1.0)
+## Completed on Windows (v0.2.0)
 
-| `oh-snap` modules | `biopsy` module | Status |
-|---|---|---|
-| `capture.rs` (`PixelRect`), `overlay.rs` (`constrained_drag_rect`, `bounds_of`) | `src/core/geometry.blood` | Done |
-| `mode.rs` | `src/core/mode.blood` | Done |
-| `palette.rs`, `style.rs` (tokens) | `src/core/palette.blood` | Done |
-| `overlay.rs` (`toolbar_dock_for`, `near_bar`, keycap width) | `src/core/toolbar.blood` | Done |
-| `settings.rs` | `src/core/settings.blood` | Done |
-| `output.rs`, `annotate.rs` (`pixelate`), `gif_export.rs` (alpha/swap helpers) | `src/core/image_ops.blood` | Done |
-| `clipboard.rs` (`CF_DIB`), `capture.rs` (GDI fallback + monitor enum) | `src/platform/win32.blood` | Done |
-| `windows_main.rs` (`screens`, `capture`, `bench`, `--version`, `--help`) | `src/main.blood` | Done |
+| Subsystem | `biopsy` modules | Status |
+| --- | --- | --- |
+| Geometry, modes, palette, toolbar math, settings | `src/core/{geometry,mode,palette,toolbar,settings}.blood` | Done |
+| Image ops, sound, particles, annotations | `src/core/{image_ops,sound,particles,annotate}.blood` | Done |
+| Unit tests (13 pure Blood tests) | `src/core/core_tests.blood` | Done |
+| Win32 core, DPI, clipboard, DWM corners/transitions | `src/platform/win32.blood` | Done |
+| Win32 windows, IPC, tray, hooks, shell launch | `src/platform/win32_ui.blood`, `src/platform/cb_addrs.c` | Done |
+| Pure-Blood COM `@indirect` + DXGI Desktop Duplication | `src/platform/{com,dxgi}.blood` | Done |
+| AA canvas, icons, bundled-font DIB surface | `src/ui/{canvas,dib_surface}.blood` | Done |
+| Interactive overlay + offscreen test mode | `src/ui/overlay.blood` | Done |
+| Markup annotation editor | `src/ui/markup.blood` | Done |
+| Redesigned post-capture preview card + hover pause | `src/ui/card.blood` | Done |
+| Always-on-top pin window | `src/ui/pin.blood` | Done |
+| Tray daemon, hotkeys, install/uninstall | `src/app/{daemon,install}.blood` | Done |
+| Windows OCR (`text`) | `src/app/ocr.blood` | Done |
+| Recording and GIF export (`record`, `gif`) | `src/app/recorder.blood` | Done |
+| Preview renderer and compare benchmark | `src/app/{preview,compare}.blood` | Done |
+| Fast offscreen test script | `scripts/test.ps1` | Done |
 
-## Phase 2: Interactive overlay + GPU capture
+Notes:
 
-- DXGI Desktop Duplication (`IDXGIFactory1`, `ID3D11Device`, `IDXGIOutputDuplication`) with frame drain and staged readback.
-- Direct2D + DirectWrite overlay window (`oh-snap.overlay` equivalent): frozen desktop backdrop, cool charcoal shade, selection frame + corner brackets, live size chip, loupe magnifier, crosshair, Space pan, Shift 1:1 square lock.
-- Bundled `Inter` and `JetBrains Mono` loaded via `IDWriteFactory5` in-memory font loader.
-- Floating pill toolbar with hairline logo divider, `[icon] label [KEY]` keycap chips, opposite-half docking, `Tab` flip, and 48 px proximity ghost peek.
-- Window picking (`EnumWindows` + `DWMWA_EXTENDED_FRAME_BOUNDS` + `DWMWA_CLOAKED`) and freeform lasso outline.
-- Particle feedback (`particles.rs`).
+- `src/platform/cb_addrs.c` is the sole C file (~12 lines, symbol-address getters only, zero logic) because Blood `0.0.25` cannot coerce `@c_fn` directly to `u64`.
+- `blood test --engine native` cuts test runtime roughly in half compared to the default VM lane.
 
-## Phase 3: Tray daemon, global hotkeys, result card & pin
+## Remaining optional work
 
-- Single-instance tray daemon (`daemon.rs`, `Shell_NotifyIconW`, taskbar light/dark refresh on `WM_SETTINGCHANGE`).
-- Print Screen / `Win+Shift+S` / `ms-screenclip:` installer (`install.rs`) with process exit wait and retry on file-in-use overwrite.
-- IPC messaging (`WM_COPYDATA`) for instant warm captures and `close-card`.
-- Result card (`card.rs`) with smart hover ignore, 1-click Pin (`pin.rs`), and instant hide on repeat capture (`DWMWA_TRANSITIONS_FORCEDISABLED`).
-- Confirmation dialog (`confirm.rs`), sound feedback (`sound.rs`), history (`history.rs`), folders (`folders.rs`), logging (`log.rs`), crash handler (`crash.rs`).
-
-## Phase 4: Markup editor, settings window & trim UI
-
-- Full annotation editor (`markup.rs`, `editor.rs`, `annotate.rs`): pen, arrow, line, rect, blur/pixelate, text, undo/redo, color swatches.
-- Settings UI (`settings_window.rs`, `addons.rs`, `updater.rs`, `report.rs`).
-- Recording bar (`recording_bar.rs`) and video trim window (`trim.rs`, `trim_window.rs`).
-- Preview sheet generator (`preview.rs`), icon/logo export (`icons.rs`, `logo.rs`), comparison benchmark (`compare.rs`).
-
-## Phase 5: Video recording, GIF, OCR/QR & macOS/Linux backends
-
-- Screen recording (`recorder.rs`, `record_meta.rs`) via Media Foundation / WASAPI loopback + microphone mixing.
-- GIF export (`gif_export.rs`).
-- OCR (`ocr.rs`) and QR decode (`qr.rs`).
-- Cross-platform desktop UI (`desktop/ui/*`) and macOS/Linux platform backends (`desktop/macos/*`, `desktop/linux/*`) using Blood's `pkg/ui` or native bindings.
+- macOS and Linux backends and desktop UI.
+- Native WASAPI loopback and microphone audio mixing during screen recording.
+- Interactive settings window, update checker, and video trim UI.
+- Built-in QR decoding.

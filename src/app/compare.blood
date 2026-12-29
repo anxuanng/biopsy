@@ -1,0 +1,172 @@
+namespace biopsy.app.compare
+
+/// Head-to-head latency benchmark: warm `biopsy` daemon (triggered via IPC `capture region`)
+/// vs Windows 11 `SnippingTool.exe`. Tracks a snapshot of visible top-level windows before
+/// each launch so it never false-matches an existing desktop/fullscreen window.
+fn fmt_ms(ns: u64) -> str {
+    let whole = ns / 1000000u64
+    let frac = (ns % 1000000u64) / 1000u64
+    let s = "$frac"
+    while std.text.len(s) < 3u64 { s = "0$s" }
+    "$whole.$s"
+}
+
+fn contains_u64(xs: [u64], v: u64) -> bool {
+    let i: u64 = 0u64
+    while i < xs.len() {
+        if xs[i] == v { return true }
+        i += 1u64
+    }
+    false
+}
+
+fn visible_hwnds() -> Vec<u64> needs { biopsy.platform.win32.Win32 } {
+    let out: Vec<u64> = []
+    let hwnd = biopsy.platform.win32.Win32.get_top_window(0u64)
+    let guard: i32 = 0i32
+    while hwnd != 0u64 && guard < 512i32 {
+        if biopsy.platform.win32.Win32.is_window_visible(hwnd) != 0i32 && biopsy.platform.win32.Win32.is_iconic(hwnd) == 0i32 {
+            out.push(hwnd)
+        }
+        hwnd = biopsy.platform.win32.Win32.get_window(hwnd, 2u32)
+        guard += 1i32
+    }
+    out
+}
+
+fn wait_window_gone(hwnd: u64, max_ms: u64) needs { biopsy.platform.win32.Win32 } {
+    if hwnd == 0u64 { return }
+    let t0 = std.perf.now_ns()
+    let limit = max_ms * 1000000u64
+    while (std.perf.now_ns() - t0) < limit {
+        if biopsy.platform.win32.Win32.is_window_visible(hwnd) == 0i32 {
+            return
+        }
+        biopsy.platform.win32.sleep_ms(5u32)
+    }
+}
+
+fn find_new_window(before: [u64], ignore_hwnd: u64) -> u64 needs { biopsy.platform.win32.Win32 } {
+    let hwnd = biopsy.platform.win32.Win32.get_top_window(0u64)
+    let guard: i32 = 0i32
+    while hwnd != 0u64 && guard < 512i32 {
+        if hwnd != ignore_hwnd && biopsy.platform.win32.Win32.is_window_visible(hwnd) != 0i32 && biopsy.platform.win32.Win32.is_iconic(hwnd) == 0i32 {
+            if !contains_u64(before, hwnd) {
+                return hwnd
+            }
+        }
+        hwnd = biopsy.platform.win32.Win32.get_window(hwnd, 2u32)
+        guard += 1i32
+    }
+    0u64
+}
+
+fn sample_luma(bgra: [u8], w: u64, h: u64) -> u64 {
+    let sum: u64 = 0u64
+    let cnt: u64 = 0u64
+    let y: u64 = h / 6u64
+    while y < h * 5u64 / 6u64 {
+        let x: u64 = w / 6u64
+        while x < w * 5u64 / 6u64 {
+            let off = (y * w + x) * 4u64
+            sum += bgra[off].to_u64() + bgra[off + 1u64].to_u64() + bgra[off + 2u64].to_u64()
+            cnt += 1u64
+            x += 48u64
+        }
+        y += 48u64
+    }
+    if cnt > 0u64 { sum / cnt } else { 0u64 }
+}
+
+pub fn run_compare(rounds_in: u64) needs { std.sys.Stdio, biopsy.platform.win32.Win32, biopsy.platform.win32_ui.WinUi, biopsy.platform.dxgi.DxgiApi, biopsy.platform.com.Com, std.Unsafe } fails { std.sys.IoError } {
+    let rounds = std.num.clamp(rounds_in, 1u64, 10u64)
+    let cls_w = biopsy.platform.win32.utf16_nul("biopsy.daemon")
+    let daemon_hwnd = biopsy.platform.win32_ui.WinUi.find_window_w(cls_w.view_of(), 0u64)
+    if daemon_hwnd == 0u64 {
+        std.sys.Stdio.write_out(std.bytes.of_str("error: start `biopsy daemon --no-hooks` first before running `bench compare`\n").view_of())?
+        return
+    }
+    let ov_cls = biopsy.platform.win32.utf16_nul("biopsy.overlay")
+    let dxgi = biopsy.platform.dxgi.init_capturer()
+    defer { biopsy.platform.dxgi.close_capturer(mut dxgi) }
+    let mon = biopsy.platform.win32.list_monitors()[0u64].rect
+    let buf = Vec.filled<u8>(mon.width.to_u64() * mon.height.to_u64() * 4u64, 0u8)
+
+    let bi_shown: Vec<u64> = []
+    let bi_dim: Vec<u64> = []
+    let sn_shown: Vec<u64> = []
+
+    let r: u64 = 0u64
+    while r < rounds {
+        // 1) biopsy warm daemon IPC -> overlay shown + screen dimmed
+        let _ok = if dxgi.ready { biopsy.platform.dxgi.try_capture_output(mut dxgi, 0u64, mut buf) } else { false }
+        let base_luma = sample_luma(buf.view_of(), mon.width.to_u64(), mon.height.to_u64())
+        let t0 = std.perf.now_ns()
+        let _ = biopsy.platform.win32_ui.send_ipc("biopsy.daemon", "capture region")
+        let shown_ns: u64 = 0u64
+        let dim_ns: u64 = 0u64
+        let ov_hwnd: u64 = 0u64
+        while (std.perf.now_ns() - t0) < 3000000000u64 && (shown_ns == 0u64 || dim_ns == 0u64) {
+            if shown_ns == 0u64 {
+                ov_hwnd = biopsy.platform.win32_ui.WinUi.find_window_w(ov_cls.view_of(), 0u64)
+                if ov_hwnd != 0u64 { shown_ns = std.perf.now_ns() - t0 }
+            }
+            if dim_ns == 0u64 && dxgi.ready {
+                if biopsy.platform.dxgi.try_capture_output(mut dxgi, 0u64, mut buf) {
+                    let l = sample_luma(buf.view_of(), mon.width.to_u64(), mon.height.to_u64())
+                    if l + 16u64 < base_luma { dim_ns = std.perf.now_ns() - t0 }
+                }
+            }
+            biopsy.platform.win32.sleep_ms(1u32)
+        }
+        if ov_hwnd != 0u64 {
+            let _ = biopsy.platform.win32_ui.WinUi.post_message_w(ov_hwnd, biopsy.platform.win32_ui.WM_KEYDOWN, biopsy.platform.win32_ui.VK_ESCAPE.to_u64(), 0i64)
+        }
+        if shown_ns > 0u64 { bi_shown.push(shown_ns) }
+        if dim_ns > 0u64 { bi_dim.push(dim_ns) }
+        wait_window_gone(ov_hwnd, 600u64)
+        biopsy.platform.win32.sleep_ms(40u32)
+
+        // 2) Real Windows 11 SnippingTool.exe cold/warm window spawn (verified via new-HWND diff)
+        let before = visible_hwnds()
+        let ts = std.perf.now_ns()
+        let op = biopsy.platform.win32.utf16_nul("open")
+        let exe = biopsy.platform.win32.utf16_nul("SnippingTool.exe")
+        let _ = biopsy.platform.win32_ui.WinUi.shell_execute_w(0u64, op.view_of(), exe.view_of(), 0u64, 0u64, biopsy.platform.win32_ui.SW_SHOWNORMAL)
+        let s_shown: u64 = 0u64
+        let s_hwnd: u64 = 0u64
+        while (std.perf.now_ns() - ts) < 4000000000u64 && s_shown == 0u64 {
+            s_hwnd = find_new_window(before.view_of(), daemon_hwnd)
+            if s_hwnd != 0u64 {
+                s_shown = std.perf.now_ns() - ts
+            } else {
+                biopsy.platform.win32.sleep_ms(2u32)
+            }
+        }
+        if s_hwnd != 0u64 {
+            let _ = biopsy.platform.win32_ui.WinUi.post_message_w(s_hwnd, biopsy.platform.win32_ui.WM_CLOSE, 0u64, 0i64)
+        }
+        if s_shown > 0u64 { sn_shown.push(s_shown) }
+        wait_window_gone(s_hwnd, 800u64)
+        biopsy.platform.win32.sleep_ms(60u32)
+        r += 1u64
+    }
+
+    bi_shown.sort()
+    bi_dim.sort()
+    sn_shown.sort()
+    let bs = if bi_shown.len() > 0u64 { bi_shown[bi_shown.len() / 2u64] } else { 0u64 }
+    let bd = if bi_dim.len() > 0u64 { bi_dim[bi_dim.len() / 2u64] } else { 0u64 }
+    let ss = if sn_shown.len() > 0u64 { sn_shown[sn_shown.len() / 2u64] } else { 0u64 }
+    std.sys.Stdio.write_out(std.bytes.of_str("bench compare ($rounds rounds, new-HWND verified)\n").view_of())?
+    std.sys.Stdio.write_out(std.bytes.of_str("  biopsy        window_shown=${fmt_ms(bs)} ms  screen_dimmed=${fmt_ms(bd)} ms  (n=${bi_shown.len()})\n").view_of())?
+    std.sys.Stdio.write_out(std.bytes.of_str("  Snipping Tool window_shown=${fmt_ms(ss)} ms  (n=${sn_shown.len()})\n").view_of())?
+    if bs > 0u64 && ss > 0u64 {
+        let ratio_x10 = (ss * 10u64) / bs
+        std.sys.Stdio.write_out(std.bytes.of_str("  speedup (window_shown): ${ratio_x10 / 10u64}.${ratio_x10 % 10u64}x\n").view_of())?
+    }
+    if bd > 0u64 && ss > 0u64 {
+        let ratio_d10 = (ss * 10u64) / bd
+        std.sys.Stdio.write_out(std.bytes.of_str("  speedup (dimmed vs ST window): ${ratio_d10 / 10u64}.${ratio_d10 % 10u64}x\n").view_of())?
+    }
+}

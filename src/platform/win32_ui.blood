@@ -83,6 +83,7 @@ extern service WinUi {
     fn call_next_hook_ex(hook: u64, code: i32, wp: u64, lp: i64) -> i64 = "CallNextHookEx"
     fn shell_notify_icon_w(msg: u32, @ptr data: [u8]) -> i32 = "Shell_NotifyIconW"
     fn shell_execute_w(hwnd: u64, @ptr op: [u16], @ptr file: [u16], params: u64, dir: u64, show: i32) -> u64 = "ShellExecuteW"
+    fn shell_execute_args_w(hwnd: u64, @ptr op: [u16], @ptr file: [u16], @ptr params: [u16], dir: u64, show: i32) -> u64 = "ShellExecuteW"
     fn create_popup_menu() -> u64 = "CreatePopupMenu"
     fn append_menu_w(menu: u64, flags: u32, id: u64, @ptr text: [u16]) -> i32 = "AppendMenuW"
     fn track_popup_menu(menu: u64, flags: u32, x: i32, y: i32, res: i32, hwnd: u64, rect: u64) -> i32 = "TrackPopupMenu"

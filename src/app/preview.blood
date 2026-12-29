@@ -1,0 +1,23 @@
+namespace biopsy.app.preview
+
+/// Renders `overlay.png`, `markup.png`, and redesigned `card.png` into `out_dir`
+/// using the exact same drawing pipelines as live windows.
+pub fn run_preview(out_dir: str) needs { std.sys.Fs, biopsy.platform.win32.Win32, biopsy.ui.dib_surface.GdiText, std.Unsafe } fails { std.sys.IoError, image.Error } {
+    std.sys.Fs.make_dir_all(out_dir)?
+    let fp = biopsy.ui.dib_surface.load_fonts(1.0f32)
+    defer { biopsy.ui.dib_surface.free_fonts(mut fp) }
+
+    let ow = 1280i32
+    let oh = 720i32
+    let ov_bgra = biopsy.ui.overlay.render_overlay_preview(ow, oh, fp)
+    let ov_png = biopsy.core.image_ops.encode_png_from_bgra(ov_bgra.view_of(), ow.to_u32(), oh.to_u32())?
+    std.sys.Fs.write("$out_dir\\overlay.png", ov_png)?
+
+    let (mw, mh, mk_bgra) = biopsy.ui.markup.render_markup_preview(fp)
+    let mk_png = biopsy.core.image_ops.encode_png_from_bgra(mk_bgra.view_of(), mw.to_u32(), mh.to_u32())?
+    std.sys.Fs.write("$out_dir\\markup.png", mk_png)?
+
+    let (cw, ch, cd_bgra) = biopsy.ui.card.render_card_preview(fp)
+    let cd_png = biopsy.core.image_ops.encode_png_from_bgra(cd_bgra.view_of(), cw.to_u32(), ch.to_u32())?
+    std.sys.Fs.write("$out_dir\\card.png", cd_png)?
+}

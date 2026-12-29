@@ -181,3 +181,14 @@ test "card_hover_jitter_and_aspect_fit" {
     let tall = biopsy.ui.card.aspect_fit(400i32, 800i32, 248i32, 120i32)
     assert(tall.height == 120i32 && tall.width == 60i32 && tall.left == 94i32)
 }
+
+test "install_paths_ipc_parser_and_even_rect" {
+    assert(biopsy.app.install.install_target_exe("C:\\App") == "C:\\App\\Programs\\biopsy\\biopsy.exe")
+    let (v1, a1) = biopsy.app.install.parse_ipc_verb("  capture region  ")
+    assert(v1 == "capture" && a1 == "region")
+    let (v2, a2) = biopsy.app.install.parse_ipc_verb("quit")
+    assert(v2 == "quit" && a2 == "")
+    let ev = biopsy.app.recorder.even_rect(biopsy.core.geometry.PixelRect { left: 1i32, top: 2i32, width: 641i32, height: 359i32 })
+    assert(ev.width == 640i32 && ev.height == 358i32)
+    assert(biopsy.core.image_ops.rgb_hex(0x0Au8, 0xFFu8, 0x10u8) == "#0AFF10")
+}

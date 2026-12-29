@@ -1,0 +1,394 @@
+namespace biopsy.app.daemon
+
+/// Single-instance warm tray daemon (`biopsy` / `biopsy daemon [--no-hooks]`).
+/// Keeps DXGI Desktop Duplication + bundled fonts warm in memory, listens for IPC
+/// commands via `WM_COPYDATA` on `biopsy.daemon`, renders the redesigned preview card
+/// non-blockingly with hover-pause + 4.5s countdown (zero GDI/memory leaks via `CardWindow`),
+/// and optionally installs `WH_KEYBOARD_LL`.
+const CARD_TIMER_ID: u64 = 42u64
+const CARD_TICK_MS: u32 = 50u32
+
+fn write_u64_le(mut b: Vec<u8>, off: u64, v: u64) {
+    biopsy.platform.win32.write_u32_le(mut b, off, (v & 0xFFFFFFFFu64).to_u32())
+    biopsy.platform.win32.write_u32_le(mut b, off + 4u64, (v >> 32u64).to_u32())
+}
+
+fn add_tray_icon(hwnd: u64) needs { biopsy.platform.win32.Win32, biopsy.platform.win32_ui.WinUi } {
+    let dir = biopsy.platform.win32.exe_dir()
+    let ico_path = biopsy.platform.win32.utf16_nul("$dir\\assets\\biopsy.ico")
+    let hicon = biopsy.platform.win32_ui.WinUi.load_image_w(0u64, ico_path.view_of(), 1u32, 16i32, 16i32, 0x10u32)
+    let nid = Vec.filled<u8>(976u64, 0u8)
+    biopsy.platform.win32.write_u32_le(mut nid, 0u64, 976u32)
+    write_u64_le(mut nid, 8u64, hwnd)
+    biopsy.platform.win32.write_u32_le(mut nid, 16u64, 1u32)
+    biopsy.platform.win32.write_u32_le(mut nid, 20u64, 1u32 | 2u32 | 4u32)
+    biopsy.platform.win32.write_u32_le(mut nid, 24u64, biopsy.platform.win32_ui.WM_APP_TRAY)
+    write_u64_le(mut nid, 32u64, hicon)
+    let tip = biopsy.platform.win32.utf16_nul("biopsy")
+    let i: u64 = 0u64
+    while i < tip.len() && i < 64u64 {
+        biopsy.platform.win32.write_u16_le(mut nid, 40u64 + i * 2u64, tip[i])
+        i += 1u64
+    }
+    let _ = biopsy.platform.win32_ui.WinUi.shell_notify_icon_w(0u32, nid.view_of())
+}
+
+fn remove_tray_icon(hwnd: u64) needs { biopsy.platform.win32_ui.WinUi } {
+    let nid = Vec.filled<u8>(976u64, 0u8)
+    biopsy.platform.win32.write_u32_le(mut nid, 0u64, 976u32)
+    write_u64_le(mut nid, 8u64, hwnd)
+    biopsy.platform.win32.write_u32_le(mut nid, 16u64, 1u32)
+    let _ = biopsy.platform.win32_ui.WinUi.shell_notify_icon_w(2u32, nid.view_of())
+}
+
+fn show_tray_menu(hwnd: u64) needs { biopsy.platform.win32_ui.WinUi } {
+    let menu = biopsy.platform.win32_ui.WinUi.create_popup_menu()
+    if menu == 0u64 { return }
+    let t1 = biopsy.platform.win32.utf16_nul("Capture region")
+    let t2 = biopsy.platform.win32.utf16_nul("Capture window")
+    let t3 = biopsy.platform.win32.utf16_nul("Capture screen")
+    let t4 = biopsy.platform.win32.utf16_nul("Capture freeform")
+    let t5 = biopsy.platform.win32.utf16_nul("Open Screenshots")
+    let t6 = biopsy.platform.win32.utf16_nul("Quit")
+    let _ = biopsy.platform.win32_ui.WinUi.append_menu_w(menu, 0u32, 101u64, t1.view_of())
+    let _ = biopsy.platform.win32_ui.WinUi.append_menu_w(menu, 0u32, 102u64, t2.view_of())
+    let _ = biopsy.platform.win32_ui.WinUi.append_menu_w(menu, 0u32, 103u64, t3.view_of())
+    let _ = biopsy.platform.win32_ui.WinUi.append_menu_w(menu, 0u32, 104u64, t4.view_of())
+    let _ = biopsy.platform.win32_ui.WinUi.append_menu_w(menu, 0x800u32, 0u64, biopsy.platform.win32.utf16_nul("").view_of())
+    let _ = biopsy.platform.win32_ui.WinUi.append_menu_w(menu, 0u32, 105u64, t5.view_of())
+    let _ = biopsy.platform.win32_ui.WinUi.append_menu_w(menu, 0u32, 106u64, t6.view_of())
+    let (cx, cy) = biopsy.platform.win32_ui.cursor_pos()
+    let _ = biopsy.platform.win32_ui.WinUi.set_foreground_window(hwnd)
+    let _ = biopsy.platform.win32_ui.WinUi.track_popup_menu(menu, 0x0002u32, cx, cy, 0i32, hwnd, 0u64)
+    let _ = biopsy.platform.win32_ui.WinUi.destroy_menu(menu)
+}
+
+/// Captures the full virtual desktop across ALL monitors via DXGI Desktop Duplication,
+/// falling back cleanly to GDI `capture_rect` only if any DXGI output fails.
+fn capture_virtual_desktop(
+    mut dxgi: biopsy.platform.dxgi.DxgiCapturer,
+    bounds: biopsy.core.geometry.PixelRect,
+    monitors: [biopsy.platform.win32.MonitorInfo]
+) -> Vec<u8> needs { biopsy.platform.win32.Win32, biopsy.platform.dxgi.DxgiApi, biopsy.platform.com.Com, std.Unsafe } fails { std.sys.IoError } {
+    if dxgi.ready && dxgi.outputs.len() >= monitors.len() && monitors.len() > 0u64 {
+        let full = Vec.filled<u8>(bounds.width.to_u64() * bounds.height.to_u64() * 4u64, 0u8)
+        let dst_stride = bounds.width.to_u64() * 4u64
+        let all_ok = true
+        let oi: u64 = 0u64
+        while oi < dxgi.outputs.len() {
+            let o = dxgi.outputs[oi]
+            let row_bytes = o.width.to_u64() * 4u64
+            let mon_buf = Vec.filled<u8>(row_bytes * o.height.to_u64(), 0u8)
+            if !biopsy.platform.dxgi.try_capture_output(mut dxgi, oi, mut mon_buf) {
+                all_ok = false
+                break
+            }
+            let ox = (o.rect.left - bounds.left).to_u64()
+            let oy = (o.rect.top - bounds.top).to_u64()
+            let y: u64 = 0u64
+            while y < o.height.to_u64() {
+                let dst_off = (oy + y) * dst_stride + ox * 4u64
+                if dst_off + row_bytes <= full.len() {
+                    std.Vec.copy_from_slice(mut full, dst_off, mon_buf.view_of(), y * row_bytes, row_bytes)
+                }
+                y += 1u64
+            }
+            oi += 1u64
+        }
+        if all_ok {
+            return full
+        }
+    }
+    biopsy.platform.win32.capture_rect(bounds)?
+}
+
+fn close_active_card(daemon_hwnd: u64, mut cw: biopsy.ui.card.CardWindow) needs { biopsy.platform.win32.Win32, biopsy.platform.win32_ui.WinUi, biopsy.ui.dib_surface.GdiText } {
+    if cw.active {
+        let _ = biopsy.platform.win32_ui.WinUi.kill_timer(daemon_hwnd, CARD_TIMER_ID)
+        biopsy.ui.card.dismiss_card(mut cw)
+    }
+}
+
+fn run_one_snip(
+    daemon_hwnd: u64,
+    mut dxgi: biopsy.platform.dxgi.DxgiCapturer,
+    fp: biopsy.ui.dib_surface.FontPack,
+    mode: biopsy.core.mode.Mode,
+    mut cw: biopsy.ui.card.CardWindow,
+    mut last_rect: biopsy.core.geometry.PixelRect,
+    mut has_last: bool,
+    use_last: bool,
+    offscreen: bool
+) -> biopsy.ui.card.CardWindow needs { std.sys.Fs, std.sys.Process, std.os.Libc, biopsy.platform.win32.Win32, biopsy.platform.win32_ui.WinUi, biopsy.platform.dxgi.DxgiApi, biopsy.platform.com.Com, biopsy.ui.dib_surface.GdiText, std.Unsafe } fails { std.sys.IoError, image.Error, std.sys.Nonzero } {
+    close_active_card(daemon_hwnd, mut cw)
+    let mons = biopsy.platform.win32.list_monitors()
+    let bounds = if offscreen && mons.len() > 0u64 {
+        mons[0u64].rect
+    } else {
+        biopsy.platform.win32.virtual_screen()
+    }
+    let mon_rects: Vec<biopsy.core.geometry.PixelRect> = []
+    if offscreen && mons.len() > 0u64 {
+        mon_rects.push(mons[0u64].rect)
+    } else {
+        let i: u64 = 0u64
+        while i < mons.len() {
+            mon_rects.push(mons[i].rect)
+            i += 1u64
+        }
+    }
+    let full = if offscreen && mons.len() > 0u64 {
+        let single: Vec<biopsy.platform.win32.MonitorInfo> = [mons[0u64]]
+        capture_virtual_desktop(mut dxgi, bounds, single.view_of())?
+    } else {
+        capture_virtual_desktop(mut dxgi, bounds, mons.view_of())?
+    }
+
+    let outcome = if use_last && has_last {
+        biopsy.ui.overlay.OverlayOutcome {
+            accepted: true, rect: last_rect, mode: mode,
+            tool: biopsy.core.mode.Tool.Snip, picked_color: false, r: 0u8, g: 0u8, b: 0u8
+        }
+    } else {
+        let full_copy = Vec.filled<u8>(full.len(), 0u8)
+        std.Vec.copy_from_slice(mut full_copy, 0u64, full.view_of(), 0u64, full.len())
+        biopsy.ui.overlay.run_overlay(bounds, move mon_rects, move full_copy, mode, biopsy.core.mode.Tool.Snip, fp, true, offscreen)
+    }
+    if !outcome.accepted {
+        return biopsy.ui.card.empty_card_window()
+    }
+    if outcome.picked_color {
+        let hex = biopsy.core.image_ops.rgb_hex(outcome.r, outcome.g, outcome.b)
+        let _ = biopsy.platform.win32.copy_text_to_clipboard(hex)
+        let cd = biopsy.ui.card.CardData {
+            title: hex, subtitle: "copied hex", path: "",
+            thumb_w: 0i32, thumb_h: 0i32, thumb: [],
+            has_color: true, cr: outcome.r, cg: outcome.g, cb: outcome.b
+        }
+        let next = biopsy.ui.card.show_card(move cd, fp, "", [], 0i32, 0i32, offscreen)
+        if next.active { let _ = biopsy.platform.win32_ui.WinUi.set_timer(daemon_hwnd, CARD_TIMER_ID, CARD_TICK_MS, 0u64) }
+        return next
+    }
+
+    let r = outcome.rect
+    last_rect = r
+    has_last = true
+    let crop = biopsy.core.image_ops.crop_bgra(
+        full.view_of(), bounds.width.to_u64(),
+        (r.left - bounds.left).to_u64(), (r.top - bounds.top).to_u64(),
+        r.width.to_u64(), r.height.to_u64()
+    )
+    let out_w = r.width
+    let out_h = r.height
+    if outcome.tool == biopsy.core.mode.Tool.Draw {
+        let mk = biopsy.ui.markup.run_markup(out_w, out_h, move crop, fp)
+        if !mk.saved {
+            return biopsy.ui.card.empty_card_window()
+        }
+        crop = move mk.pixels
+    }
+    if outcome.tool == biopsy.core.mode.Tool.Record {
+        let dir = biopsy.platform.win32.screenshots_dir()
+        let _m: Option<u64> = try { std.sys.Fs.make_dir_all(dir)?; 0u64 }
+        let stem = biopsy.platform.win32.timestamp_stem("Screen Recording")
+        let mp4 = "$dir\\$stem.mp4"
+        let _frames = biopsy.app.recorder.record_area(r, 10u64, 30u32, mp4)?
+        let cd = biopsy.ui.card.CardData {
+            title: "recording saved", subtitle: "${r.width} x ${r.height}  MP4", path: mp4.clone(),
+            thumb_w: out_w, thumb_h: out_h, thumb: move crop,
+            has_color: false, cr: 0u8, cg: 0u8, cb: 0u8
+        }
+        let next = biopsy.ui.card.show_card(move cd, fp, move mp4, [], 0i32, 0i32, offscreen)
+        if next.active { let _ = biopsy.platform.win32_ui.WinUi.set_timer(daemon_hwnd, CARD_TIMER_ID, CARD_TICK_MS, 0u64) }
+        return next
+    }
+
+    let png = biopsy.core.image_ops.encode_png_from_bgra(crop.view_of(), out_w.to_u32(), out_h.to_u32())?
+    let dib = biopsy.core.image_ops.build_dib_bgra(crop.view_of(), out_w.to_u32(), out_h.to_u32())
+    let _ = biopsy.platform.win32.copy_image_to_clipboard(dib.view_of(), png.view_of())
+
+    let dir = biopsy.platform.win32.screenshots_dir()
+    let _m: Option<u64> = try { std.sys.Fs.make_dir_all(dir)?; 0u64 }
+    let stem = biopsy.platform.win32.timestamp_stem("Screenshot")
+    let path = "$dir\\$stem.png"
+    std.sys.Fs.write(path, png)?
+    let wav = biopsy.core.sound.shutter_wav()
+    biopsy.platform.win32.play_shutter_async(wav.view_of())
+
+    if outcome.tool == biopsy.core.mode.Tool.Text {
+        let _ocr: Option<str> = try { biopsy.app.ocr.run_ocr(path)? }
+    }
+    let thumb_copy = Vec.filled<u8>(crop.len(), 0u8)
+    std.Vec.copy_from_slice(mut thumb_copy, 0u64, crop.view_of(), 0u64, crop.len())
+    let cd = biopsy.ui.card.CardData {
+        title: "saved screenshot", subtitle: "${out_w} x ${out_h}  PNG", path: path.clone(),
+        thumb_w: out_w, thumb_h: out_h, thumb: move thumb_copy,
+        has_color: false, cr: 0u8, cg: 0u8, cb: 0u8
+    }
+    let next = biopsy.ui.card.show_card(move cd, fp, move path, move crop, out_w, out_h, offscreen)
+    if next.active { let _ = biopsy.platform.win32_ui.WinUi.set_timer(daemon_hwnd, CARD_TIMER_ID, CARD_TICK_MS, 0u64) }
+    next
+}
+
+fn read_ipc_string(slot_mem: u64) -> str needs { std.Unsafe } {
+    if slot_mem == 0u64 { return "" }
+    let slot = std.ffi.Ptr.read<biopsy.platform.win32_ui.WindowSlot>(std.ffi.Ptr.from_raw<biopsy.platform.win32_ui.WindowSlot>(slot_mem))
+    let n = std.num.min(slot.ipc_len.to_u64(), 512u64)
+    let raw = Vec.with_capacity(n)
+    let i: u64 = 0u64
+    while i < n {
+        raw.push(slot.ipc_buf[i])
+        i += 1u64
+    }
+    std.text.from_utf8(raw) ?? ""
+}
+
+pub fn run_daemon(enable_hooks: bool, offscreen: bool) needs { std.sys.Fs, std.sys.Process, std.os.Libc, biopsy.platform.win32.Win32, biopsy.platform.win32_ui.WinUi, biopsy.platform.dxgi.DxgiApi, biopsy.platform.com.Com, biopsy.ui.dib_surface.GdiText, std.Unsafe } {
+    let cls_w = biopsy.platform.win32.utf16_nul("biopsy.daemon")
+    if biopsy.platform.win32_ui.WinUi.find_window_w(cls_w.view_of(), 0u64) != 0u64 {
+        return
+    }
+    if enable_hooks {
+        biopsy.platform.win32.detach_console()
+    }
+    biopsy.platform.win32_ui.register_class("biopsy.daemon", 0u32)
+    let title_w = biopsy.platform.win32.utf16_nul("biopsy daemon")
+    let hinst = biopsy.platform.win32_ui.WinUi.get_module_handle_w(0u64)
+    let hwnd = biopsy.platform.win32_ui.WinUi.create_window_ex_w(0u32, cls_w.view_of(), title_w.view_of(), 0u32, 0i32, 0i32, 1i32, 1i32, 0u64, 0u64, hinst, 0u64)
+    if hwnd == 0u64 { return }
+    defer { let _ = biopsy.platform.win32_ui.WinUi.destroy_window(hwnd) }
+
+    let slot_mem = biopsy.platform.win32_ui.WinUi.global_alloc(0x0040u32, 600u64)
+    defer { biopsy.platform.win32_ui.free_mem(slot_mem) }
+    if slot_mem != 0u64 {
+        std.ffi.MutPtr.write<biopsy.platform.win32_ui.WindowSlot>(std.ffi.MutPtr.from_raw<biopsy.platform.win32_ui.WindowSlot>(slot_mem), biopsy.platform.win32_ui.empty_slot())
+        let _ = biopsy.platform.win32_ui.WinUi.set_window_long_ptr_w(hwnd, biopsy.platform.win32_ui.GWLP_USERDATA, slot_mem.to_i64())
+    }
+
+    if !offscreen {
+        add_tray_icon(hwnd)
+    }
+    defer { if !offscreen { remove_tray_icon(hwnd) } }
+    let hook: u64 = 0u64
+    if enable_hooks {
+        hook = biopsy.platform.win32_ui.WinUi.set_windows_hook_ex_w(biopsy.platform.win32_ui.WH_KEYBOARD_LL, biopsy.platform.win32_ui.WinUi.keyhook_addr(), hinst, 0u32)
+    }
+    defer { if hook != 0u64 { let _ = biopsy.platform.win32_ui.WinUi.unhook_windows_hook_ex(hook) } }
+
+    let dxgi = biopsy.platform.dxgi.init_capturer()
+    defer { biopsy.platform.dxgi.close_capturer(mut dxgi) }
+    let fp = biopsy.ui.dib_surface.load_fonts(1.0f32)
+    defer { biopsy.ui.dib_surface.free_fonts(mut fp) }
+
+    let cw = biopsy.ui.card.empty_card_window()
+    defer { close_active_card(hwnd, mut cw) }
+    let last_rect = biopsy.core.geometry.PixelRect { left: 0i32, top: 0i32, width: 0i32, height: 0i32 }
+    let has_last = false
+    let running = true
+    let msg = Vec.filled<u8>(48u64, 0u8)
+
+    while running {
+        if biopsy.platform.win32_ui.WinUi.get_message_w(mut msg.slice_mut(0u64, 48u64), 0u64, 0u32, 0u32) <= 0i32 { break }
+        let m_hwnd = biopsy.platform.win32.read_u32_le(msg.view_of(), 0u64).to_u64() | (biopsy.platform.win32.read_u32_le(msg.view_of(), 4u64).to_u64() << 32u64)
+        let mid = biopsy.platform.win32.read_u32_le(msg.view_of(), 8u64)
+        let wp = biopsy.platform.win32.read_u32_le(msg.view_of(), 16u64)
+        let lp = biopsy.platform.win32.read_i32_le(msg.view_of(), 24u64)
+
+        if cw.active && m_hwnd == cw.hwnd && mid == biopsy.platform.win32_ui.WM_LBUTTONDOWN {
+            let mx = (lp & 0xFFFFi32).to_u16().to_i16().to_i32()
+            let my = ((lp >> 16i32) & 0xFFFFi32).to_u16().to_i16().to_i32()
+            let act = 0i32
+            let hi: u64 = 0u64
+            while hi < cw.hits.len() {
+                let h = cw.hits[hi]
+                if mx >= h.x && mx < h.x + h.w && my >= h.y && my < h.y + h.h { act = h.action; break }
+                hi += 1u64
+            }
+            if act == 5i32 {
+                close_active_card(hwnd, mut cw)
+            } else if act == 1i32 && cw.img_w > 0i32 {
+                let px_copy = Vec.filled<u8>(cw.pixels.len(), 0u8)
+                std.Vec.copy_from_slice(mut px_copy, 0u64, cw.pixels.view_of(), 0u64, cw.pixels.len())
+                let saved_path = cw.path.clone()
+                let iw = cw.img_w
+                let ih = cw.img_h
+                close_active_card(hwnd, mut cw)
+                let mk = biopsy.ui.markup.run_markup(iw, ih, move px_copy, fp)
+                if mk.saved && std.text.len(saved_path) > 0u64 {
+                    let _r: Option<u64> = try {
+                        let png = biopsy.core.image_ops.encode_png_from_bgra(mk.pixels.view_of(), mk.width.to_u32(), mk.height.to_u32())?
+                        std.sys.Fs.write(saved_path, png)?
+                        0u64
+                    }
+                }
+            } else if act == 2i32 && cw.img_w > 0i32 {
+                let px_copy = Vec.filled<u8>(cw.pixels.len(), 0u8)
+                std.Vec.copy_from_slice(mut px_copy, 0u64, cw.pixels.view_of(), 0u64, cw.pixels.len())
+                let iw = cw.img_w
+                let ih = cw.img_h
+                close_active_card(hwnd, mut cw)
+                biopsy.ui.pin.run_pin(iw, ih, px_copy.view_of())
+            } else if act == 3i32 && cw.img_w > 0i32 {
+                let dib = biopsy.core.image_ops.build_dib_bgra(cw.pixels.view_of(), cw.img_w.to_u32(), cw.img_h.to_u32())
+                let _ = biopsy.platform.win32.copy_dib_to_clipboard(dib.view_of())
+            } else if act == 4i32 {
+                biopsy.platform.win32_ui.open_with_shell(biopsy.platform.win32.screenshots_dir())
+            } else if act == 6i32 && std.text.len(cw.path) > 0u64 {
+                biopsy.platform.win32_ui.open_with_shell(cw.path)
+            }
+        } else if mid == biopsy.platform.win32_ui.WM_TIMER && wp.to_u64() == CARD_TIMER_ID && cw.active {
+            if biopsy.ui.card.tick_card(mut cw, fp, CARD_TICK_MS.to_i32()) {
+                close_active_card(hwnd, mut cw)
+            }
+        } else if mid == biopsy.platform.win32_ui.WM_APP_TRAY && (lp == 0x0205i32 || lp == 0x007Bi32) {
+            show_tray_menu(hwnd)
+        } else if mid == biopsy.platform.win32_ui.WM_COMMAND {
+            if wp == 101u32 || wp == 102u32 || wp == 103u32 || wp == 104u32 {
+                let m = if wp == 102u32 { biopsy.core.mode.Mode.Window } else if wp == 103u32 { biopsy.core.mode.Mode.Screen } else if wp == 104u32 { biopsy.core.mode.Mode.Freeform } else { biopsy.core.mode.Mode.Region }
+                let res: Option<biopsy.ui.card.CardWindow> = try {
+                    run_one_snip(hwnd, mut dxgi, fp, m, mut cw, mut last_rect, mut has_last, false, offscreen)?
+                }
+                match move res {
+                    .Some(next) => { cw = move next }
+                    .None => {}
+                }
+            } else if wp == 105u32 {
+                biopsy.platform.win32_ui.open_with_shell(biopsy.platform.win32.screenshots_dir())
+            } else if wp == 106u32 {
+                running = false
+            }
+        } else if mid == biopsy.platform.win32_ui.WM_APP_HOTKEY {
+            let use_last = wp == 2u32
+            let res: Option<biopsy.ui.card.CardWindow> = try {
+                run_one_snip(hwnd, mut dxgi, fp, biopsy.core.mode.Mode.Region, mut cw, mut last_rect, mut has_last, use_last, offscreen)?
+            }
+            match move res {
+                .Some(next) => { cw = move next }
+                .None => {}
+            }
+        } else if mid == biopsy.platform.win32_ui.WM_APP_IPC {
+            let cmd = read_ipc_string(slot_mem)
+            let (verb, arg) = biopsy.app.install.parse_ipc_verb(cmd)
+            if verb == "quit" {
+                running = false
+            } else if verb == "close-card" {
+                close_active_card(hwnd, mut cw)
+            } else if verb == "capture" {
+                let use_last = arg == "last"
+                let m = match biopsy.core.mode.parse_mode(arg) { .Some(mm) => mm, .None => biopsy.core.mode.Mode.Region }
+                let res: Option<biopsy.ui.card.CardWindow> = try {
+                    run_one_snip(hwnd, mut dxgi, fp, m, mut cw, mut last_rect, mut has_last, use_last, offscreen)?
+                }
+                match move res {
+                    .Some(next) => { cw = move next }
+                    .None => {}
+                }
+            }
+        } else if mid == biopsy.platform.win32_ui.WM_APP_CLOSE {
+            running = false
+        } else {
+            let _ = biopsy.platform.win32_ui.WinUi.translate_message(msg.view_of())
+            let _ = biopsy.platform.win32_ui.WinUi.dispatch_message_w(msg.view_of())
+        }
+    }
+}

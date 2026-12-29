@@ -554,19 +554,27 @@ pub fn run_overlay(
     start_mode: biopsy.core.mode.Mode,
     start_tool: biopsy.core.mode.Tool,
     fp: biopsy.ui.dib_surface.FontPack,
-    extra_tools: bool
+    extra_tools: bool,
+    offscreen: bool
 ) -> OverlayOutcome needs { biopsy.platform.win32.Win32, biopsy.platform.win32_ui.WinUi, biopsy.ui.dib_surface.GdiText, std.Unsafe } {
     biopsy.platform.win32_ui.register_class("biopsy.overlay", biopsy.platform.win32_ui.CS_HREDRAW | biopsy.platform.win32_ui.CS_VREDRAW)
     let cls_w = biopsy.platform.win32.utf16_nul("biopsy.overlay")
     let title_w = biopsy.platform.win32.utf16_nul("biopsy")
     let hinst = biopsy.platform.win32_ui.WinUi.get_module_handle_w(0u64)
+    let ex_style = if offscreen {
+        biopsy.platform.win32_ui.WS_EX_TOOLWINDOW | biopsy.platform.win32_ui.WS_EX_NOACTIVATE
+    } else {
+        biopsy.platform.win32_ui.WS_EX_TOPMOST | biopsy.platform.win32_ui.WS_EX_TOOLWINDOW
+    }
+    let win_x = if offscreen { -32000i32 } else { bounds.left }
+    let win_y = if offscreen { -32000i32 } else { bounds.top }
     let hwnd = biopsy.platform.win32_ui.WinUi.create_window_ex_w(
-        biopsy.platform.win32_ui.WS_EX_TOPMOST | biopsy.platform.win32_ui.WS_EX_TOOLWINDOW,
+        ex_style,
         cls_w.view_of(),
         title_w.view_of(),
         biopsy.platform.win32_ui.WS_POPUP,
-        bounds.left,
-        bounds.top,
+        win_x,
+        win_y,
         bounds.width,
         bounds.height,
         0u64,
@@ -610,10 +618,14 @@ pub fn run_overlay(
 
     render_frame(mut st, mut canvas, fp)
     biopsy.ui.dib_surface.upload_canvas(surf, canvas)
-    let _ = biopsy.platform.win32_ui.WinUi.show_window(hwnd, biopsy.platform.win32_ui.SW_SHOW)
-    let _ = biopsy.platform.win32_ui.WinUi.set_window_pos(hwnd, biopsy.platform.win32_ui.HWND_TOPMOST, 0i32, 0i32, 0i32, 0i32, biopsy.platform.win32_ui.SWP_NOMOVE | biopsy.platform.win32_ui.SWP_NOSIZE | biopsy.platform.win32_ui.SWP_SHOWWINDOW)
-    let _ = biopsy.platform.win32_ui.WinUi.set_foreground_window(hwnd)
-    let _ = biopsy.platform.win32_ui.WinUi.set_focus(hwnd)
+    if offscreen {
+        let _ = biopsy.platform.win32_ui.WinUi.show_window(hwnd, biopsy.platform.win32_ui.SW_SHOWNOACTIVATE)
+    } else {
+        let _ = biopsy.platform.win32_ui.WinUi.show_window(hwnd, biopsy.platform.win32_ui.SW_SHOW)
+        let _ = biopsy.platform.win32_ui.WinUi.set_window_pos(hwnd, biopsy.platform.win32_ui.HWND_TOPMOST, 0i32, 0i32, 0i32, 0i32, biopsy.platform.win32_ui.SWP_NOMOVE | biopsy.platform.win32_ui.SWP_NOSIZE | biopsy.platform.win32_ui.SWP_SHOWWINDOW)
+        let _ = biopsy.platform.win32_ui.WinUi.set_foreground_window(hwnd)
+        let _ = biopsy.platform.win32_ui.WinUi.set_focus(hwnd)
+    }
     biopsy.platform.win32_ui.blit_to_window(hwnd, surf.dc, bounds.width, bounds.height)
 
     let msg = Vec.filled<u8>(48u64, 0u8)
