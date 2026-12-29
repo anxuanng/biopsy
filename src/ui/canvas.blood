@@ -1,0 +1,436 @@
+namespace biopsy.ui.canvas
+
+/// Pure-Blood BGRA framebuffer renderer with analytical SDF anti-aliasing,
+/// Light/Dark glass pill helpers, vector toolbar icons, and the standalone `biopsy` mark.
+pub struct Canvas {
+    pub width: i32
+    pub height: i32
+    pub pixels: Vec<u8>
+}
+
+pub fn new_canvas(width: i32, height: i32) -> Canvas {
+    let n = width.to_u64() * height.to_u64() * 4u64
+    Canvas { width: width, height: height, pixels: Vec.filled<u8>(n, 0u8) }
+}
+
+pub fn clear_rgba(mut c: Canvas, col: biopsy.core.palette.Rgba) {
+    let b = (std.num.clamp(col.blue, 0.0f32, 1.0f32) * 255.0f32).to_u8()
+    let g = (std.num.clamp(col.green, 0.0f32, 1.0f32) * 255.0f32).to_u8()
+    let r = (std.num.clamp(col.red, 0.0f32, 1.0f32) * 255.0f32).to_u8()
+    let a = (std.num.clamp(col.alpha, 0.0f32, 1.0f32) * 255.0f32).to_u8()
+    let i: u64 = 0u64
+    let n = c.pixels.len()
+    while i + 3u64 < n {
+        c.pixels[i] = b
+        c.pixels[i + 1u64] = g
+        c.pixels[i + 2u64] = r
+        c.pixels[i + 3u64] = a
+        i += 4u64
+    }
+}
+
+pub fn copy_full(mut dst: Canvas, src: [u8]) {
+    let n = std.num.min(dst.pixels.len(), src.len())
+    std.Vec.copy_from_slice(mut dst.pixels, 0u64, src, 0u64, n)
+}
+
+/// Fast row-by-row copy from `src` (same dimensions as `dst`) to restore an unshaded rectangle.
+pub fn copy_rect_from(mut dst: Canvas, src: [u8], left: i32, top: i32, w: i32, h: i32) {
+    let x0 = std.num.max(left, 0i32)
+    let y0 = std.num.max(top, 0i32)
+    let x1 = std.num.min(left + w, dst.width)
+    let y1 = std.num.min(top + h, dst.height)
+    if x1 <= x0 || y1 <= y0 {
+        return
+    }
+    let stride = dst.width.to_u64() * 4u64
+    let row_bytes = (x1 - x0).to_u64() * 4u64
+    let y = y0
+    while y < y1 {
+        let off = y.to_u64() * stride + x0.to_u64() * 4u64
+        std.Vec.copy_from_slice(mut dst.pixels, off, src, off, row_bytes)
+        y += 1i32
+    }
+}
+
+pub fn scale_alpha(col: biopsy.core.palette.Rgba, factor: f32) -> biopsy.core.palette.Rgba {
+    biopsy.core.palette.Rgba {
+        red: col.red
+        green: col.green
+        blue: col.blue
+        alpha: std.num.clamp(col.alpha * factor, 0.0f32, 1.0f32)
+    }
+}
+
+pub fn blend_px_at(mut c: Canvas, x: i32, y: i32, sr: f32, sg: f32, sb: f32, sa: f32) {
+    if x < 0i32 || y < 0i32 || x >= c.width || y >= c.height || sa <= 0.002f32 {
+        return
+    }
+    let a = if sa >= 1.0f32 { 1.0f32 } else { sa }
+    let off = (y.to_u64() * c.width.to_u64() + x.to_u64()) * 4u64
+    if a >= 0.998f32 {
+        c.pixels[off] = (sb * 255.0f32).to_u8()
+        c.pixels[off + 1u64] = (sg * 255.0f32).to_u8()
+        c.pixels[off + 2u64] = (sr * 255.0f32).to_u8()
+        c.pixels[off + 3u64] = 255u8
+        return
+    }
+    let inv = 1.0f32 - a
+    let db = c.pixels[off].to_f32()
+    let dg = c.pixels[off + 1u64].to_f32()
+    let dr = c.pixels[off + 2u64].to_f32()
+    c.pixels[off] = (sb * 255.0f32 * a + db * inv).to_u8()
+    c.pixels[off + 1u64] = (sg * 255.0f32 * a + dg * inv).to_u8()
+    c.pixels[off + 2u64] = (sr * 255.0f32 * a + dr * inv).to_u8()
+    c.pixels[off + 3u64] = 255u8
+}
+
+pub fn fill_rect(mut c: Canvas, x: i32, y: i32, w: i32, h: i32, col: biopsy.core.palette.Rgba) {
+    let x0 = std.num.max(x, 0i32)
+    let y0 = std.num.max(y, 0i32)
+    let x1 = std.num.min(x + w, c.width)
+    let y1 = std.num.min(y + h, c.height)
+    if x1 <= x0 || y1 <= y0 || col.alpha <= 0.002f32 {
+        return
+    }
+    let a = std.num.clamp(col.alpha, 0.0f32, 1.0f32)
+    let sr = std.num.clamp(col.red, 0.0f32, 1.0f32) * 255.0f32 * a
+    let sg = std.num.clamp(col.green, 0.0f32, 1.0f32) * 255.0f32 * a
+    let sb = std.num.clamp(col.blue, 0.0f32, 1.0f32) * 255.0f32 * a
+    let inv = 1.0f32 - a
+    let stride = c.width.to_u64() * 4u64
+    let py = y0
+    while py < y1 {
+        let row_base = py.to_u64() * stride
+        let px = x0
+        while px < x1 {
+            let off = row_base + px.to_u64() * 4u64
+            c.pixels[off] = (sb + c.pixels[off].to_f32() * inv).to_u8()
+            c.pixels[off + 1u64] = (sg + c.pixels[off + 1u64].to_f32() * inv).to_u8()
+            c.pixels[off + 2u64] = (sr + c.pixels[off + 2u64].to_f32() * inv).to_u8()
+            c.pixels[off + 3u64] = 255u8
+            px += 1i32
+        }
+        py += 1i32
+    }
+}
+
+pub fn stroke_rect(mut c: Canvas, x: i32, y: i32, w: i32, h: i32, thickness: i32, col: biopsy.core.palette.Rgba) {
+    let t = std.num.max(thickness, 1i32)
+    fill_rect(mut c, x, y, w, t, col)
+    fill_rect(mut c, x, y + h - t, w, t, col)
+    fill_rect(mut c, x, y + t, t, h - t * 2i32, col)
+    fill_rect(mut c, x + w - t, y + t, t, h - t * 2i32, col)
+}
+
+fn f32_abs(v: f32) -> f32 {
+    if v < 0.0f32 { -v } else { v }
+}
+
+fn f32_sqrt(v: f32) -> f32 {
+    if v <= 0.0f32 {
+        return 0.0f32
+    }
+    let g = v * 0.5f32
+    if g < 0.001f32 { g = 0.001f32 }
+    let i: i32 = 0i32
+    while i < 8i32 {
+        g = 0.5f32 * (g + v / g)
+        i += 1i32
+    }
+    g
+}
+
+fn rounded_sdf(px: f32, py: f32, cx: f32, cy: f32, hw: f32, hh: f32, r: f32) -> f32 {
+    let dx = f32_abs(px - cx) - (hw - r)
+    let dy = f32_abs(py - cy) - (hh - r)
+    let ox = if dx > 0.0f32 { dx } else { 0.0f32 }
+    let oy = if dy > 0.0f32 { dy } else { 0.0f32 }
+    let inside = std.num.min(std.num.max(dx, dy), 0.0f32)
+    f32_sqrt(ox * ox + oy * oy) + inside - r
+}
+
+pub fn fill_rounded_rect(mut c: Canvas, x: f32, y: f32, w: f32, h: f32, radius: f32, col: biopsy.core.palette.Rgba) {
+    if w <= 0.0f32 || h <= 0.0f32 || col.alpha <= 0.002f32 {
+        return
+    }
+    let r = std.num.clamp(radius, 0.0f32, std.num.min(w, h) * 0.5f32)
+    let hw = w * 0.5f32
+    let hh = h * 0.5f32
+    let cx = x + hw
+    let cy = y + hh
+    let x0 = std.num.max(x.to_i32() - 1i32, 0i32)
+    let y0 = std.num.max(y.to_i32() - 1i32, 0i32)
+    let x1 = std.num.min((x + w).to_i32() + 2i32, c.width)
+    let y1 = std.num.min((y + h).to_i32() + 2i32, c.height)
+    let py = y0
+    while py < y1 {
+        let fpy = py.to_f32() + 0.5f32
+        let px = x0
+        while px < x1 {
+            let fpx = px.to_f32() + 0.5f32
+            let d = rounded_sdf(fpx, fpy, cx, cy, hw, hh, r)
+            if d < 0.5f32 {
+                let cov = std.num.clamp(0.5f32 - d, 0.0f32, 1.0f32)
+                blend_px_at(mut c, px, py, col.red, col.green, col.blue, col.alpha * cov)
+            }
+            px += 1i32
+        }
+        py += 1i32
+    }
+}
+
+pub fn stroke_rounded_rect(mut c: Canvas, x: f32, y: f32, w: f32, h: f32, radius: f32, thickness: f32, col: biopsy.core.palette.Rgba) {
+    if w <= 0.0f32 || h <= 0.0f32 || col.alpha <= 0.002f32 {
+        return
+    }
+    let r = std.num.clamp(radius, 0.0f32, std.num.min(w, h) * 0.5f32)
+    let hw = w * 0.5f32
+    let hh = h * 0.5f32
+    let cx = x + hw
+    let cy = y + hh
+    let half_t = thickness * 0.5f32
+    let x0 = std.num.max(x.to_i32() - 2i32, 0i32)
+    let y0 = std.num.max(y.to_i32() - 2i32, 0i32)
+    let x1 = std.num.min((x + w).to_i32() + 3i32, c.width)
+    let y1 = std.num.min((y + h).to_i32() + 3i32, c.height)
+    let py = y0
+    while py < y1 {
+        let fpy = py.to_f32() + 0.5f32
+        let px = x0
+        while px < x1 {
+            let fpx = px.to_f32() + 0.5f32
+            let d = f32_abs(rounded_sdf(fpx, fpy, cx, cy, hw, hh, r) + half_t) - half_t
+            if d < 0.5f32 {
+                let cov = std.num.clamp(0.5f32 - d, 0.0f32, 1.0f32)
+                blend_px_at(mut c, px, py, col.red, col.green, col.blue, col.alpha * cov)
+            }
+            px += 1i32
+        }
+        py += 1i32
+    }
+}
+
+pub fn draw_glass_pill(mut c: Canvas, x: f32, y: f32, w: f32, h: f32, radius: f32, p: biopsy.core.palette.Palette, alpha_scale: f32) {
+    let outer = scale_alpha(p.glass_ring, alpha_scale)
+    let fill = scale_alpha(p.ink_panel, alpha_scale)
+    let border = scale_alpha(p.rule, alpha_scale)
+    stroke_rounded_rect(mut c, x - 0.5f32, y - 0.5f32, w + 1.0f32, h + 1.0f32, radius + 0.5f32, 1.0f32, outer)
+    fill_rounded_rect(mut c, x, y, w, h, radius, fill)
+    stroke_rounded_rect(mut c, x, y, w, h, radius, 1.0f32, border)
+}
+
+fn seg_dist(px: f32, py: f32, x0: f32, y0: f32, x1: f32, y1: f32) -> f32 {
+    let dx = x1 - x0
+    let dy = y1 - y0
+    let len2 = dx * dx + dy * dy
+    if len2 <= 0.0001f32 {
+        return f32_sqrt((px - x0) * (px - x0) + (py - y0) * (py - y0))
+    }
+    let t = std.num.clamp(((px - x0) * dx + (py - y0) * dy) / len2, 0.0f32, 1.0f32)
+    let cx = x0 + t * dx
+    let cy = y0 + t * dy
+    f32_sqrt((px - cx) * (px - cx) + (py - cy) * (py - cy))
+}
+
+pub fn draw_line_aa(mut c: Canvas, x0: f32, y0: f32, x1: f32, y1: f32, thickness: f32, col: biopsy.core.palette.Rgba) {
+    if col.alpha <= 0.002f32 {
+        return
+    }
+    let half_t = std.num.max(thickness * 0.5f32, 0.5f32)
+    let pad = half_t.to_i32() + 2i32
+    let min_x = std.num.max(std.num.min(x0, x1).to_i32() - pad, 0i32)
+    let max_x = std.num.min(std.num.max(x0, x1).to_i32() + pad + 1i32, c.width)
+    let min_y = std.num.max(std.num.min(y0, y1).to_i32() - pad, 0i32)
+    let max_y = std.num.min(std.num.max(y0, y1).to_i32() + pad + 1i32, c.height)
+    let py = min_y
+    while py < max_y {
+        let fpy = py.to_f32() + 0.5f32
+        let px = min_x
+        while px < max_x {
+            let fpx = px.to_f32() + 0.5f32
+            let d = seg_dist(fpx, fpy, x0, y0, x1, y1) - half_t
+            if d < 0.5f32 {
+                let cov = std.num.clamp(0.5f32 - d, 0.0f32, 1.0f32)
+                blend_px_at(mut c, px, py, col.red, col.green, col.blue, col.alpha * cov)
+            }
+            px += 1i32
+        }
+        py += 1i32
+    }
+}
+
+pub fn draw_dashed_hline(mut c: Canvas, x0: i32, x1: i32, y: i32, dash: i32, gap: i32, col: biopsy.core.palette.Rgba) {
+    let x = x0
+    let period = std.num.max(dash + gap, 2i32)
+    while x < x1 {
+        let seg_end = std.num.min(x + dash, x1)
+        fill_rect(mut c, x, y, seg_end - x, 1i32, col)
+        x += period
+    }
+}
+
+pub fn draw_dashed_vline(mut c: Canvas, x: i32, y0: i32, y1: i32, dash: i32, gap: i32, col: biopsy.core.palette.Rgba) {
+    let y = y0
+    let period = std.num.max(dash + gap, 2i32)
+    while y < y1 {
+        let seg_end = std.num.min(y + dash, y1)
+        fill_rect(mut c, x, y, 1i32, seg_end - y, col)
+        y += period
+    }
+}
+
+pub fn draw_arrow_aa(mut c: Canvas, x0: f32, y0: f32, x1: f32, y1: f32, thickness: f32, col: biopsy.core.palette.Rgba) {
+    draw_line_aa(mut c, x0, y0, x1, y1, thickness, col)
+    let dx = x1 - x0
+    let dy = y1 - y0
+    let len = f32_sqrt(dx * dx + dy * dy)
+    if len < 4.0f32 {
+        return
+    }
+    let ux = dx / len
+    let uy = dy / len
+    let head = std.num.max(10.0f32, thickness * 4.0f32)
+    let wing = head * 0.48f32
+    let bx = x1 - ux * head
+    let by = y1 - uy * head
+    draw_line_aa(mut c, x1, y1, bx - uy * wing, by + ux * wing, thickness, col)
+    draw_line_aa(mut c, x1, y1, bx + uy * wing, by - ux * wing, thickness, col)
+}
+
+pub fn draw_polyline_aa(mut c: Canvas, xs: [f32], ys: [f32], thickness: f32, col: biopsy.core.palette.Rgba) {
+    let n = std.num.min(xs.len(), ys.len())
+    if n < 2u64 {
+        return
+    }
+    let i: u64 = 1u64
+    while i < n {
+        draw_line_aa(mut c, xs[i - 1u64], ys[i - 1u64], xs[i], ys[i], thickness, col)
+        i += 1u64
+    }
+}
+
+pub fn draw_circle_ring(mut c: Canvas, cx: f32, cy: f32, radius: f32, thickness: f32, col: biopsy.core.palette.Rgba) {
+    let pad = (radius + thickness).to_i32() + 2i32
+    let x0 = std.num.max(cx.to_i32() - pad, 0i32)
+    let y0 = std.num.max(cy.to_i32() - pad, 0i32)
+    let x1 = std.num.min(cx.to_i32() + pad + 1i32, c.width)
+    let y1 = std.num.min(cy.to_i32() + pad + 1i32, c.height)
+    let half_t = thickness * 0.5f32
+    let py = y0
+    while py < y1 {
+        let dy = py.to_f32() + 0.5f32 - cy
+        let px = x0
+        while px < x1 {
+            let dx = px.to_f32() + 0.5f32 - cx
+            let dist = f32_abs(f32_sqrt(dx * dx + dy * dy) - radius) - half_t
+            if dist < 0.5f32 {
+                let cov = std.num.clamp(0.5f32 - dist, 0.0f32, 1.0f32)
+                blend_px_at(mut c, px, py, col.red, col.green, col.blue, col.alpha * cov)
+            }
+            px += 1i32
+        }
+        py += 1i32
+    }
+}
+
+/// Draws a filled disk for the countdown ring progress or swatch indicators.
+pub fn draw_circle_fill(mut c: Canvas, cx: f32, cy: f32, radius: f32, col: biopsy.core.palette.Rgba) {
+    let pad = radius.to_i32() + 2i32
+    let x0 = std.num.max(cx.to_i32() - pad, 0i32)
+    let y0 = std.num.max(cy.to_i32() - pad, 0i32)
+    let x1 = std.num.min(cx.to_i32() + pad + 1i32, c.width)
+    let y1 = std.num.min(cy.to_i32() + pad + 1i32, c.height)
+    let py = y0
+    while py < y1 {
+        let dy = py.to_f32() + 0.5f32 - cy
+        let px = x0
+        while px < x1 {
+            let dx = px.to_f32() + 0.5f32 - cx
+            let d = f32_sqrt(dx * dx + dy * dy) - radius
+            if d < 0.5f32 {
+                let cov = std.num.clamp(0.5f32 - d, 0.0f32, 1.0f32)
+                blend_px_at(mut c, px, py, col.red, col.green, col.blue, col.alpha * cov)
+            }
+            px += 1i32
+        }
+        py += 1i32
+    }
+}
+
+/// Standalone `biopsy` monochrome mark: two symmetric crop-frame corners framing a 4-point snap flash.
+pub fn draw_biopsy_mark(mut c: Canvas, cx: f32, cy: f32, size: f32, col: biopsy.core.palette.Rgba) {
+    let s = size * 0.5f32
+    let t = std.num.max(size * 0.14f32, 1.5f32)
+    let arm = s * 0.72f32
+    // Top-left crop bracket
+    draw_line_aa(mut c, cx - s, cy - s, cx - s + arm, cy - s, t, col)
+    draw_line_aa(mut c, cx - s, cy - s, cx - s, cy - s + arm, t, col)
+    // Bottom-right crop bracket
+    draw_line_aa(mut c, cx + s, cy + s, cx + s - arm, cy + s, t, col)
+    draw_line_aa(mut c, cx + s, cy + s, cx + s, cy + s - arm, t, col)
+    // Centered 4-point snap flash
+    let f = s * 0.42f32
+    let k = t * 0.72f32
+    draw_line_aa(mut c, cx - f, cy, cx + f, cy, k, col)
+    draw_line_aa(mut c, cx, cy - f, cx, cy + f, k, col)
+    draw_circle_fill(mut c, cx, cy, k * 0.9f32, col)
+}
+
+/// Crisp vector toolbar icons (zero external icon font dependency):
+/// `0=region`, `1=window`, `2=screen`, `3=freeform`, `4=draw`, `5=video`,
+/// `6=text`, `7=color`, `8=close`, `9=pin`, `10=folder`.
+pub fn draw_icon(mut c: Canvas, kind: i32, cx: f32, cy: f32, col: biopsy.core.palette.Rgba) {
+    let s = 5.5f32
+    let t = 1.3f32
+    if kind == 0i32 {
+        // Region: dashed/corner rectangle
+        stroke_rounded_rect(mut c, cx - s, cy - s + 1.0f32, s * 2.0f32, s * 2.0f32 - 2.0f32, 1.5f32, t, col)
+        draw_line_aa(mut c, cx + s - 2.0f32, cy + s - 1.0f32, cx + s + 1.5f32, cy + s - 1.0f32, t, col)
+        draw_line_aa(mut c, cx + s, cy + s - 3.0f32, cx + s, cy + s + 1.0f32, t, col)
+    } else if kind == 1i32 {
+        // Window: frame + titlebar rule
+        stroke_rounded_rect(mut c, cx - s, cy - s + 0.5f32, s * 2.0f32, s * 2.0f32 - 1.0f32, 1.5f32, t, col)
+        draw_line_aa(mut c, cx - s + 0.5f32, cy - s + 3.8f32, cx + s - 0.5f32, cy - s + 3.8f32, 1.1f32, col)
+    } else if kind == 2i32 {
+        // Screen: monitor + stand
+        stroke_rounded_rect(mut c, cx - s, cy - s + 0.5f32, s * 2.0f32, s * 1.55f32, 1.2f32, t, col)
+        draw_line_aa(mut c, cx, cy + s - 2.0f32, cx, cy + s + 0.6f32, t, col)
+        draw_line_aa(mut c, cx - 3.0f32, cy + s + 0.8f32, cx + 3.0f32, cy + s + 0.8f32, t, col)
+    } else if kind == 3i32 {
+        // Freeform: loop ring
+        draw_circle_ring(mut c, cx - 1.0f32, cy - 0.5f32, 4.2f32, t, col)
+        draw_circle_fill(mut c, cx + 3.8f32, cy + 3.0f32, 1.6f32, col)
+    } else if kind == 4i32 {
+        // Draw: diagonal pen
+        draw_line_aa(mut c, cx - 4.0f32, cy + 4.0f32, cx + 3.8f32, cy - 3.8f32, 1.8f32, col)
+        draw_circle_fill(mut c, cx - 4.4f32, cy + 4.4f32, 1.2f32, col)
+    } else if kind == 5i32 {
+        // Video: camera body + lens wedge
+        stroke_rounded_rect(mut c, cx - s, cy - 3.8f32, 7.8f32, 7.6f32, 1.5f32, t, col)
+        draw_line_aa(mut c, cx + 2.6f32, cy - 1.2f32, cx + 5.6f32, cy - 3.0f32, t, col)
+        draw_line_aa(mut c, cx + 5.6f32, cy - 3.0f32, cx + 5.6f32, cy + 3.0f32, t, col)
+        draw_line_aa(mut c, cx + 5.6f32, cy + 3.0f32, cx + 2.6f32, cy + 1.2f32, t, col)
+    } else if kind == 6i32 {
+        // Text: bold T
+        draw_line_aa(mut c, cx - 4.5f32, cy - 4.2f32, cx + 4.5f32, cy - 4.2f32, 1.5f32, col)
+        draw_line_aa(mut c, cx, cy - 4.2f32, cx, cy + 4.5f32, 1.5f32, col)
+    } else if kind == 7i32 {
+        // Color: eyedropper / circle swatch
+        draw_circle_ring(mut c, cx, cy, 4.6f32, t, col)
+        draw_circle_fill(mut c, cx, cy, 2.0f32, col)
+    } else if kind == 8i32 {
+        // Close: X
+        draw_line_aa(mut c, cx - 4.0f32, cy - 4.0f32, cx + 4.0f32, cy + 4.0f32, 1.4f32, col)
+        draw_line_aa(mut c, cx + 4.0f32, cy - 4.0f32, cx - 4.0f32, cy + 4.0f32, 1.4f32, col)
+    } else if kind == 9i32 {
+        // Pin: pushpin
+        draw_line_aa(mut c, cx - 3.2f32, cy - 3.8f32, cx + 3.2f32, cy - 3.8f32, 1.6f32, col)
+        draw_line_aa(mut c, cx, cy - 3.8f32, cx, cy + 4.5f32, 1.4f32, col)
+        draw_line_aa(mut c, cx - 4.0f32, cy + 0.5f32, cx + 4.0f32, cy + 0.5f32, 1.4f32, col)
+    } else {
+        // Folder
+        stroke_rounded_rect(mut c, cx - s, cy - 3.2f32, s * 2.0f32, 7.6f32, 1.2f32, t, col)
+        draw_line_aa(mut c, cx - s + 0.5f32, cy - 3.6f32, cx - 1.0f32, cy - 3.6f32, 1.6f32, col)
+    }
+}

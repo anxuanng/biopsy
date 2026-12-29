@@ -135,3 +135,17 @@ test "particle_system_trails_bursts_and_expires" {
     biopsy.core.particles.advance(mut sys, 0.10f32)
     assert(biopsy.core.particles.is_empty(sys))
 }
+
+test "canvas_primitives_draw_expected_pixels" {
+    let c = biopsy.ui.canvas.new_canvas(120i32, 80i32)
+    let bg = biopsy.core.palette.rgb(20u8, 24u8, 30u8, 1.0f32)
+    biopsy.ui.canvas.clear_rgba(mut c, bg)
+    assert(c.pixels[0u64] == 30u8 && c.pixels[1u64] == 24u8 && c.pixels[2u64] == 20u8 && c.pixels[3u64] == 255u8)
+    let p = biopsy.core.palette.light()
+    biopsy.ui.canvas.draw_glass_pill(mut c, 10.0f32, 10.0f32, 100.0f32, 36.0f32, 18.0f32, p, 1.0f32)
+    biopsy.ui.canvas.draw_biopsy_mark(mut c, 30.0f32, 28.0f32, 16.0f32, p.text)
+    biopsy.ui.canvas.draw_arrow_aa(mut c, 15.0f32, 60.0f32, 95.0f32, 65.0f32, 2.0f32, p.accent)
+    let center_off = (28u64 * 120u64 + 60u64) * 4u64
+    // Inside the light glass pill, pixels must be bright.
+    assert(c.pixels[center_off + 2u64] > 200u8)
+}

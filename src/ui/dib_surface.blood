@@ -1,0 +1,214 @@
+namespace biopsy.ui.dib_surface
+
+/// Top-down 32-bit BGRA `CreateDIBSection` surface with bundled `Inter` and `JetBrains Mono`
+/// fonts loaded privately via `AddFontResourceExW(FR_PRIVATE)`. Renders identically for both
+/// live Win32 windows (`BitBlt`) and offscreen `biopsy preview` PNGs.
+extern service GdiText {
+    fn create_compatible_dc(hdc: u64) -> u64 = "CreateCompatibleDC"
+    fn delete_dc(hdc: u64) -> i32 = "DeleteDC"
+    fn select_object(hdc: u64, obj: u64) -> u64 = "SelectObject"
+    fn delete_object(obj: u64) -> i32 = "DeleteObject"
+    fn create_dib_section(hdc: u64, @ptr bmi: [u8], usage: u32, mut bits: u64, hsec: u64, off: u32) -> u64 = "CreateDIBSection"
+    fn add_font_resource_ex_w(@ptr path: [u16], flags: u32, res: u64) -> i32 = "AddFontResourceExW"
+    fn create_font_w(h: i32, w: i32, esc: i32, ori: i32, weight: i32, it: u32, ul: u32, st: u32, cs: u32, op: u32, cp: u32, q: u32, pf: u32, @ptr face: [u16]) -> u64 = "CreateFontW"
+    fn set_bk_mode(hdc: u64, mode: i32) -> i32 = "SetBkMode"
+    fn set_text_color(hdc: u64, color: u32) -> u32 = "SetTextColor"
+    fn draw_text_w(hdc: u64, @ptr text: [u16], len: i32, @ptr mut rect: [u8], fmt: u32) -> i32 = "DrawTextW"
+    fn get_text_extent_w(hdc: u64, @ptr text: [u16], len: i32, @ptr mut size: [u8]) -> i32 = "GetTextExtentPoint32W"
+    fn rtl_move_memory(dst: u64, @ptr src: [u8], len: u64) = "RtlMoveMemory"
+}
+
+const FR_PRIVATE: u32 = 0x10u32
+const CLEARTYPE_QUALITY: u32 = 5u32
+const ANTIALIASED_QUALITY: u32 = 4u32
+const FW_NORMAL: i32 = 400i32
+const FW_SEMIBOLD: i32 = 600i32
+const TRANSPARENT: i32 = 1i32
+const DT_LEFT: u32 = 0x00u32
+const DT_CENTER: u32 = 0x01u32
+const DT_VCENTER: u32 = 0x04u32
+const DT_SINGLELINE: u32 = 0x20u32
+const DT_NOPREFIX: u32 = 0x800u32
+
+pub struct FontPack {
+    pub ui_regular: u64
+    pub ui_semibold: u64
+    pub ui_title: u64
+    pub mono: u64
+    pub kbd: u64
+    pub loaded_custom: bool
+    pub scratch_dc: u64
+    pub scratch_bmp: u64
+    pub scratch_bits: u64
+}
+
+fn try_load_font_file(path: str) -> bool needs { GdiText } {
+    let w = biopsy.platform.win32.utf16_nul(path)
+    GdiText.add_font_resource_ex_w(w.view_of(), FR_PRIVATE, 0u64) > 0i32
+}
+
+fn make_font(height_px: i32, weight: i32, face: str) -> u64 needs { GdiText } {
+    let f = biopsy.platform.win32.utf16_nul(face)
+    // Negative height selects exact character em-height in pixels.
+    GdiText.create_font_w(-height_px, 0i32, 0i32, 0i32, weight, 0u32, 0u32, 0u32, 1u32, 0u32, 0u32, ANTIALIASED_QUALITY, 0u32, f.view_of())
+}
+
+fn create_dib_buf(dc: u64, w: i32, h: i32) -> (u64, u64) needs { GdiText } {
+    let bmi = Vec.filled<u8>(40u64, 0u8)
+    biopsy.platform.win32.write_u32_le(mut bmi, 0u64, 40u32)
+    biopsy.platform.win32.write_u32_le(mut bmi, 4u64, w.to_u32())
+    biopsy.platform.win32.write_u32_le(mut bmi, 8u64, (-h).to_u32())
+    biopsy.platform.win32.write_u16_le(mut bmi, 12u64, 1u16)
+    biopsy.platform.win32.write_u16_le(mut bmi, 14u64, 32u16)
+    let bits: u64 = 0u64
+    let bmp = GdiText.create_dib_section(dc, bmi.view_of(), 0u32, mut bits, 0u64, 0u32)
+    (bmp, bits)
+}
+
+pub fn load_fonts(scale: f32) -> FontPack needs { GdiText, biopsy.platform.win32.Win32 } {
+    let dir = biopsy.platform.win32.exe_dir()
+    let c1 = try_load_font_file("$dir\\assets\\fonts\\Inter-Regular.ttf") || try_load_font_file("assets\\fonts\\Inter-Regular.ttf")
+    let c2 = try_load_font_file("$dir\\assets\\fonts\\Inter-SemiBold.ttf") || try_load_font_file("assets\\fonts\\Inter-SemiBold.ttf")
+    let c3 = try_load_font_file("$dir\\assets\\fonts\\JetBrainsMono-Regular.ttf") || try_load_font_file("assets\\fonts\\JetBrainsMono-Regular.ttf")
+    let ui_face = if c1 { "Inter" } else { "Segoe UI" }
+    let ui_semi_face = if c2 { "Inter" } else { ui_face }
+    let mono_face = if c3 { "JetBrains Mono" } else { "Consolas" }
+    let ui_px = std.num.max((13.0f32 * scale + 0.5f32).to_i32(), 11i32)
+    let title_px = std.num.max((15.0f32 * scale + 0.5f32).to_i32(), 13i32)
+    let mono_px = std.num.max((12.0f32 * scale + 0.5f32).to_i32(), 10i32)
+    let kbd_px = std.num.max((10.5f32 * scale + 0.5f32).to_i32(), 9i32)
+    let dc = GdiText.create_compatible_dc(0u64)
+    let (bmp, bits) = create_dib_buf(dc, 512i32, 64i32)
+    let _ = GdiText.select_object(dc, bmp)
+    let _ = GdiText.set_bk_mode(dc, TRANSPARENT)
+    let _ = GdiText.set_text_color(dc, 0x00FFFFFFu32)
+    FontPack {
+        ui_regular: make_font(ui_px, FW_NORMAL, ui_face)
+        ui_semibold: make_font(ui_px, FW_SEMIBOLD, ui_semi_face)
+        ui_title: make_font(title_px, FW_SEMIBOLD, ui_semi_face)
+        mono: make_font(mono_px, FW_NORMAL, mono_face)
+        kbd: make_font(kbd_px, FW_NORMAL, mono_face)
+        loaded_custom: c1 && c2 && c3
+        scratch_dc: dc
+        scratch_bmp: bmp
+        scratch_bits: bits
+    }
+}
+
+pub fn free_fonts(mut fp: FontPack) needs { GdiText } {
+    if fp.ui_regular != 0u64 { let _ = GdiText.delete_object(fp.ui_regular) }
+    if fp.ui_semibold != 0u64 { let _ = GdiText.delete_object(fp.ui_semibold) }
+    if fp.ui_title != 0u64 { let _ = GdiText.delete_object(fp.ui_title) }
+    if fp.mono != 0u64 { let _ = GdiText.delete_object(fp.mono) }
+    if fp.kbd != 0u64 { let _ = GdiText.delete_object(fp.kbd) }
+    if fp.scratch_bmp != 0u64 { let _ = GdiText.delete_object(fp.scratch_bmp) }
+    if fp.scratch_dc != 0u64 { let _ = GdiText.delete_dc(fp.scratch_dc) }
+    fp.scratch_dc = 0u64
+}
+
+pub fn measure_text(fp: FontPack, font: u64, text: str) -> (i32, i32) needs { GdiText } {
+    if fp.scratch_dc == 0u64 || font == 0u64 || std.text.len(text) == 0u64 {
+        return (0i32, 16i32)
+    }
+    let wide = biopsy.platform.win32.utf16_nul(text)
+    let len = (wide.len() - 1u64).to_i32()
+    let prev = GdiText.select_object(fp.scratch_dc, font)
+    let sz = Vec.filled<u8>(8u64, 0u8)
+    let _ = GdiText.get_text_extent_w(fp.scratch_dc, wide.view_of(), len, mut sz.slice_mut(0u64, 8u64))
+    let _ = GdiText.select_object(fp.scratch_dc, prev)
+    (biopsy.platform.win32.read_i32_le(sz.view_of(), 0u64), biopsy.platform.win32.read_i32_le(sz.view_of(), 4u64))
+}
+
+/// Renders white antialiased glyphs into the scratch DIB mask and alpha-composites them
+/// onto `canvas` with exact RGBA color (works identically live & offscreen).
+pub fn draw_text(
+    fp: FontPack,
+    mut canvas: biopsy.ui.canvas.Canvas,
+    font: u64,
+    text: str,
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    col: biopsy.core.palette.Rgba,
+    center_h: bool
+) needs { GdiText, std.Unsafe } {
+    if fp.scratch_dc == 0u64 || fp.scratch_bits == 0u64 || font == 0u64 || std.text.len(text) == 0u64 || col.alpha <= 0.002f32 {
+        return
+    }
+    let sw = std.num.clamp(w, 1i32, 512i32)
+    let sh = std.num.clamp(h, 1i32, 64i32)
+    let p = std.ffi.MutPtr.from_raw<u32>(fp.scratch_bits)
+    let ry: i32 = 0i32
+    while ry < sh {
+        let base = ry.to_u64() * 512u64
+        let rx: i32 = 0i32
+        while rx < sw {
+            std.ffi.MutPtr.write_at<u32>(p, base + rx.to_u64(), 0u32)
+            rx += 1i32
+        }
+        ry += 1i32
+    }
+    let wide = biopsy.platform.win32.utf16_nul(text)
+    let len = (wide.len() - 1u64).to_i32()
+    let prev = GdiText.select_object(fp.scratch_dc, font)
+    let rc = Vec.filled<u8>(16u64, 0u8)
+    biopsy.platform.win32.write_u32_le(mut rc, 8u64, sw.to_u32())
+    biopsy.platform.win32.write_u32_le(mut rc, 12u64, sh.to_u32())
+    let flags = DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | (if center_h { DT_CENTER } else { DT_LEFT })
+    let _ = GdiText.draw_text_w(fp.scratch_dc, wide.view_of(), len, mut rc.slice_mut(0u64, 16u64), flags)
+    let _ = GdiText.select_object(fp.scratch_dc, prev)
+
+    let pr = std.ffi.Ptr.from_raw<u8>(fp.scratch_bits)
+    let sy: i32 = 0i32
+    while sy < sh {
+        let dst_y = y + sy
+        if dst_y >= 0i32 && dst_y < canvas.height {
+            let sbase = sy.to_u64() * 512u64 * 4u64
+            let sx: i32 = 0i32
+            while sx < sw {
+                let dst_x = x + sx
+                if dst_x >= 0i32 && dst_x < canvas.width {
+                    let g = std.ffi.Ptr.read_at<u8>(pr, sbase + sx.to_u64() * 4u64 + 1u64)
+                    if g > 0u8 {
+                        let cov = g.to_f32() / 255.0f32
+                        biopsy.ui.canvas.blend_px_at(mut canvas, dst_x, dst_y, col.red, col.green, col.blue, col.alpha * cov)
+                    }
+                }
+                sx += 1i32
+            }
+        }
+        sy += 1i32
+    }
+}
+
+/// Live window DIB backbuffer for zero-flicker `BitBlt` presentation.
+pub struct WindowSurface {
+    pub dc: u64
+    pub bmp: u64
+    pub bits: u64
+    pub width: i32
+    pub height: i32
+}
+
+pub fn create_surface(w: i32, h: i32) -> WindowSurface needs { GdiText } {
+    let dc = GdiText.create_compatible_dc(0u64)
+    let (bmp, bits) = create_dib_buf(dc, std.num.max(w, 1i32), std.num.max(h, 1i32))
+    let _ = GdiText.select_object(dc, bmp)
+    WindowSurface { dc: dc, bmp: bmp, bits: bits, width: w, height: h }
+}
+
+pub fn upload_canvas(surf: WindowSurface, canvas: biopsy.ui.canvas.Canvas) needs { GdiText } {
+    if surf.bits != 0u64 {
+        let need = std.num.min(canvas.pixels.len(), surf.width.to_u64() * surf.height.to_u64() * 4u64)
+        GdiText.rtl_move_memory(surf.bits, canvas.pixels.view_of(), need)
+    }
+}
+
+pub fn free_surface(mut surf: WindowSurface) needs { GdiText } {
+    if surf.bmp != 0u64 { let _ = GdiText.delete_object(surf.bmp) }
+    if surf.dc != 0u64 { let _ = GdiText.delete_dc(surf.dc) }
+    surf.bmp = 0u64
+    surf.dc = 0u64
+    surf.bits = 0u64
+}
