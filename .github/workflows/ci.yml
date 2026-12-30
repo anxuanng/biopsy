@@ -1,0 +1,95 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  build-and-test:
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-latest, windows-latest]
+    env:
+      BLOOD_VERSION: "0.0.28"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Blood (Linux / macOS)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "$RUNNER_OS" = "macOS" ]; then
+            ASSET="blood-${BLOOD_VERSION}-macos-arm64.tar.gz"
+          else
+            ASSET="blood-${BLOOD_VERSION}-linux-x86_64.tar.gz"
+          fi
+          DEST="$HOME/.local/blood"
+          rm -rf "$DEST"
+          mkdir -p "$DEST"
+          curl -fsSL "https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}/${ASSET}" -o "/tmp/${ASSET}"
+          tar -xzf "/tmp/${ASSET}" -C "$DEST"
+          BLOOD_BIN="$(find "$DEST" -type f -name blood | head -n 1)"
+          chmod +x "$BLOOD_BIN"
+          echo "$(dirname "$BLOOD_BIN")" >> "$GITHUB_PATH"
+
+      - name: Install Blood (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $asset = "blood-$env:BLOOD_VERSION-windows-x86_64.zip"
+          $dest = Join-Path $env:RUNNER_TEMP "blood"
+          if (Test-Path $dest) { Remove-Item -Recurse -Force $dest }
+          New-Item -ItemType Directory -Force -Path $dest | Out-Null
+          Invoke-WebRequest -Uri "https://github.com/anomalyco/blood/releases/download/v$env:BLOOD_VERSION/$asset" -OutFile "$env:RUNNER_TEMP/$asset"
+          Expand-Archive -Path "$env:RUNNER_TEMP/$asset" -DestinationPath $dest -Force
+          $bin = Get-ChildItem -Path $dest -Recurse -Filter "blood.exe" | Select-Object -First 1 -ExpandProperty DirectoryName
+          Add-Content -Path $env:GITHUB_PATH -Value $bin
+          $clang = Get-Command clang.exe -ErrorAction SilentlyContinue
+          if (-not $clang -and (Test-Path "C:\Program Files\LLVM\bin\clang.exe")) {
+              $clang = Get-Item "C:\Program Files\LLVM\bin\clang.exe"
+              Add-Content -Path $env:GITHUB_PATH -Value "C:\Program Files\LLVM\bin"
+          }
+          if ($clang) {
+              Add-Content -Path $env:GITHUB_ENV -Value ("BLOOD_CC=" + $clang.FullName)
+          }
+
+      - name: Install Linux Xvfb and OCR smoke dependencies
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xvfb libx11-6 libxrandr2 tesseract-ocr
+
+      - name: Run Windows test suite
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          blood --version
+          blood pkg fetch
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/test.ps1 -Release
+
+      - name: Run Linux X11 (Xvfb) test suite
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          blood --version
+          blood pkg fetch
+          xvfb-run -a -s "-screen 0 1280x720x24" bash scripts/test.sh --release
+
+      - name: Run macOS test suite
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          blood --version
+          blood pkg fetch
+          bash scripts/test.sh --release

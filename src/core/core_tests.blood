@@ -218,3 +218,28 @@ test "install_paths_ipc_parser_and_even_rect" {
     assert(ev.width == 640i32 && ev.height == 358i32)
     assert(biopsy.core.image_ops.rgb_hex(0x0Au8, 0xFFu8, 0x10u8) == "#0AFF10")
 }
+
+test "unix_cli_paths_shade_and_rect_parsing" {
+    assert(biopsy.core.cli.fmt_ns_as_ms(3030000u64) == "3.030")
+    assert(biopsy.core.cli.json_escape("a\"b\\c") == "\"a\\\"b\\\\c\"")
+    assert(biopsy.core.cli.hex_rgb(0xFFu8, 0x40u8, 0x35u8) == "#FF4035")
+    assert(biopsy.core.cli.unix_socket_path("/home/u", false) == "/home/u/.cache/biopsy/daemon.sock")
+    assert(biopsy.core.cli.unix_socket_path("/Users/u", true) == "/Users/u/Library/Caches/biopsy/daemon.sock")
+    assert(biopsy.core.cli.unix_settings_path("/home/u", false) == "/home/u/.config/biopsy/settings.ini")
+    assert(biopsy.core.cli.unix_settings_path("/Users/u", true) == "/Users/u/Library/Application Support/biopsy/settings.ini")
+    assert(biopsy.core.cli.unix_screenshots_dir("/home/u", false) == "/home/u/Pictures/Screenshots")
+    assert(biopsy.core.cli.unix_screenshots_dir("/Users/u", true) == "/Users/u/Desktop")
+    assert(biopsy.core.cli.unix_install_bin_path("/home/u") == "/home/u/.local/bin/biopsy")
+
+    let parsed: Option<biopsy.core.geometry.PixelRect> = try { biopsy.core.cli.parse_rect("10, 20, 640, 360")? }
+    match parsed {
+        .Some(r) => assert(r.left == 10i32 && r.top == 20i32 && r.width == 640i32 && r.height == 360i32)
+        .None => assert(false)
+    }
+
+    let src = Vec.filled<u8>(4u64 * 4u64 * 4u64, 240u8)
+    let dst = Vec.filled<u8>(src.len(), 0u8)
+    let p = biopsy.core.palette.light()
+    biopsy.core.cli.build_shaded_into(src.view_of(), mut dst, 4i32, 4i32, p.shade)
+    assert(dst[0u64] < 200u8 && dst[3u64] == 255u8)
+}

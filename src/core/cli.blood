@@ -1,0 +1,189 @@
+namespace biopsy.core.cli
+
+/// Shared OS-agnostic CLI, pixel, and path helpers used by Windows, macOS, and Linux builds.
+pub const VERSION: str = "0.3.0"
+
+pub fn fmt_ns_as_ms(ns: u64) -> str {
+    let whole = ns / 1000000u64
+    let frac = (ns % 1000000u64) / 1000u64
+    let frac_s = "$frac"
+    while std.text.len(frac_s) < 3u64 {
+        frac_s = "0$frac_s"
+    }
+    "$whole.$frac_s"
+}
+
+pub fn json_escape(s: str) -> str {
+    let out = std.text.with_capacity(std.text.len(s) + 4u64)
+    std.text.push_byte(mut out, 34u8)
+    let n = std.text.len(s)
+    let i: u64 = 0u64
+    while i < n {
+        let b = std.text.byte(s, i)
+        if b == 34u8 { std.text.push(mut out, "\\\"") }
+        else if b == 92u8 { std.text.push(mut out, "\\\\") }
+        else if b == 10u8 { std.text.push(mut out, "\\n") }
+        else if b == 13u8 { std.text.push(mut out, "\\r") }
+        else if b == 9u8 { std.text.push(mut out, "\\t") }
+        else {
+            let start = i
+            while i < n {
+                let c = std.text.byte(s, i)
+                if c == 34u8 || c == 92u8 || c == 10u8 || c == 13u8 || c == 9u8 { break }
+                i += 1u64
+            }
+            std.text.push(mut out, s[start..i])
+            continue
+        }
+        i += 1u64
+    }
+    std.text.push_byte(mut out, 34u8)
+    out
+}
+
+pub fn parse_rect(text: str) -> biopsy.core.geometry.PixelRect fails { std.Malformed, std.Overflow } {
+    let parts: Vec<str> = []
+    let n = std.text.len(text)
+    let start: u64 = 0u64
+    let i: u64 = 0u64
+    while i <= n {
+        if i == n || std.text.byte(text, i) == 44u8 {
+            parts.push(std.text.trim(text[start..i]))
+            start = i + 1u64
+        }
+        i += 1u64
+    }
+    if parts.len() != 4u64 { fail std.Malformed { at: 0u64 } }
+    let x = std.num.parse_i32(parts[0u64])?
+    let y = std.num.parse_i32(parts[1u64])?
+    let w = std.num.parse_i32(parts[2u64])?
+    let h = std.num.parse_i32(parts[3u64])?
+    if w <= 0i32 || h <= 0i32 { fail std.Malformed { at: 0u64 } }
+    biopsy.core.geometry.PixelRect { left: x, top: y, width: w, height: h }
+}
+
+pub fn rgba_to_bgra(rgba: [u8]) -> Vec<u8> {
+    let out = Vec.filled<u8>(rgba.len(), 255u8)
+    let i: u64 = 0u64
+    while i + 3u64 < rgba.len() {
+        out[i] = rgba[i + 2u64]
+        out[i + 1u64] = rgba[i + 1u64]
+        out[i + 2u64] = rgba[i]
+        out[i + 3u64] = rgba[i + 3u64]
+        i += 4u64
+    }
+    out
+}
+
+pub fn even_rect(r: biopsy.core.geometry.PixelRect) -> biopsy.core.geometry.PixelRect {
+    let w = (r.width / 2i32) * 2i32
+    let h = (r.height / 2i32) * 2i32
+    biopsy.core.geometry.PixelRect {
+        left: r.left
+        top: r.top
+        width: std.num.max(w, 2i32)
+        height: std.num.max(h, 2i32)
+    }
+}
+
+/// Fast 256-entry LUT shade blend (BGRA -> BGRA) matching the Windows overlay tint.
+pub fn build_shaded_into(src: [u8], mut dst: Vec<u8>, w: i32, h: i32, shade: biopsy.core.palette.Rgba) {
+    let total = w.to_u64() * h.to_u64() * 4u64
+    let n = std.num.min(std.num.min(src.len(), dst.len()), total)
+    let a = std.num.clamp(shade.alpha, 0.0f32, 1.0f32)
+    let inv = 1.0f32 - a
+    let sr = std.num.clamp(shade.red, 0.0f32, 1.0f32) * 255.0f32 * a
+    let sg = std.num.clamp(shade.green, 0.0f32, 1.0f32) * 255.0f32 * a
+    let sb = std.num.clamp(shade.blue, 0.0f32, 1.0f32) * 255.0f32 * a
+    let lut_b = Vec.filled<u8>(256u64, 0u8)
+    let lut_g = Vec.filled<u8>(256u64, 0u8)
+    let lut_r = Vec.filled<u8>(256u64, 0u8)
+    let v: u64 = 0u64
+    while v < 256u64 {
+        let vf = v.to_f32() * inv
+        lut_b[v] = (sb + vf).to_u8()
+        lut_g[v] = (sg + vf).to_u8()
+        lut_r[v] = (sr + vf).to_u8()
+        v += 1u64
+    }
+    let i: u64 = 0u64
+    while i + 3u64 < n {
+        dst[i] = lut_b[src[i].to_u64()]
+        dst[i + 1u64] = lut_g[src[i + 1u64].to_u64()]
+        dst[i + 2u64] = lut_r[src[i + 2u64].to_u64()]
+        dst[i + 3u64] = 255u8
+        i += 4u64
+    }
+}
+
+pub fn aspect_fit(src_w: i32, src_h: i32, box_w: i32, box_h: i32) -> biopsy.core.geometry.PixelRect {
+    if src_w <= 0i32 || src_h <= 0i32 || box_w <= 0i32 || box_h <= 0i32 {
+        return biopsy.core.geometry.PixelRect { left: 0i32, top: 0i32, width: 0i32, height: 0i32 }
+    }
+    let sw = src_w.to_f32()
+    let sh = src_h.to_f32()
+    let bw = box_w.to_f32()
+    let bh = box_h.to_f32()
+    let scale = std.num.min(bw / sw, bh / sh)
+    let dw = std.num.max((sw * scale + 0.5f32).to_i32(), 1i32)
+    let dh = std.num.max((sh * scale + 0.5f32).to_i32(), 1i32)
+    biopsy.core.geometry.PixelRect {
+        left: (box_w - dw) / 2i32
+        top: (box_h - dh) / 2i32
+        width: dw
+        height: dh
+    }
+}
+
+pub fn hex_byte(v: u8) -> str {
+    let d = b"0123456789ABCDEF"
+    let b = std.bytes.Bytes.with_capacity(2u64)
+    b.push_byte(d[(v >> 4u8).to_u64()])
+    b.push_byte(d[(v & 0xFu8).to_u64()])
+    std.text.from_utf8(std.bytes.Bytes.into_vec(move b)) ?? "00"
+}
+
+pub fn hex_rgb(r: u8, g: u8, b: u8) -> str {
+    "#${hex_byte(r)}${hex_byte(g)}${hex_byte(b)}"
+}
+
+pub fn parse_ipc_verb(raw: str) -> (str, str) {
+    let trimmed = std.text.trim(raw)
+    let n = std.text.len(trimmed)
+    let i: u64 = 0u64
+    while i < n {
+        if std.text.byte(trimmed, i) == 32u8 {
+            return (trimmed[0u64..i].clone(), std.text.trim(trimmed[i + 1u64..n]))
+        }
+        i += 1u64
+    }
+    (trimmed, "")
+}
+
+pub fn unix_socket_path(home: str, is_macos: bool) -> str {
+    if is_macos {
+        "$home/Library/Caches/biopsy/daemon.sock"
+    } else {
+        "$home/.cache/biopsy/daemon.sock"
+    }
+}
+
+pub fn unix_settings_path(home: str, is_macos: bool) -> str {
+    if is_macos {
+        "$home/Library/Application Support/biopsy/settings.ini"
+    } else {
+        "$home/.config/biopsy/settings.ini"
+    }
+}
+
+pub fn unix_screenshots_dir(home: str, is_macos: bool) -> str {
+    if is_macos {
+        "$home/Desktop"
+    } else {
+        "$home/Pictures/Screenshots"
+    }
+}
+
+pub fn unix_install_bin_path(home: str) -> str {
+    "$home/.local/bin/biopsy"
+}

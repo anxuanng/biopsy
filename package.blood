@@ -1,6 +1,6 @@
 Package {
     name: "biopsy"
-    version: "0.2.0"
+    version: "0.3.0"
     entry: "biopsy.main.main"
     deps: [
         Dep { name: "image", source: .Blood }
@@ -13,6 +13,7 @@ Package {
     ffi: Ffi {
         symbols: [
             "@indirect",
+            "biopsy_unix_*",
             "biopsy_wndproc",
             "biopsy_keyhook",
             "biopsy_wndproc_addr",
@@ -121,6 +122,16 @@ Package {
         windows: Link {
             c_sources: ["src/platform/cb_addrs.c"]
             libs: ["user32", "gdi32", "kernel32", "dxgi", "d3d11", "d2d1", "dwmapi", "advapi32", "winmm", "shell32", "shcore"]
+        }
+        macos: Link {
+            c_sources: ["src/platform/macos_sys.m", "src/platform/macos_ui.m", "src/platform/unix_win32_stubs.c"]
+            c_flags: ["-fobjc-arc", "-O2"]
+            frameworks: ["Foundation", "AppKit", "CoreGraphics", "CoreText", "ScreenCaptureKit", "Vision", "ImageIO", "UniformTypeIdentifiers", "AudioToolbox", "Carbon"]
+        }
+        linux: Link {
+            c_sources: ["src/platform/linux_sys.c", "src/platform/linux_ui.c", "src/platform/unix_win32_stubs.c"]
+            c_flags: ["-O2"]
+            libs: ["dl", "m", "pthread"]
         }
     }
 }

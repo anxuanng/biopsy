@@ -1,37 +1,24 @@
 # Porting status (`oh-snap` Rust -> `biopsy` Blood)
 
-Module parity between `oh-snap` (Rust) and `biopsy` (Blood v0.2.0 on Windows).
+Module parity between `oh-snap` (Rust) and `biopsy` (Blood v0.3.0 across Windows, macOS, and Linux).
 
-## Completed on Windows (v0.2.0)
+## Completed (v0.3.0)
 
-| Subsystem | `biopsy` modules | Status |
-| --- | --- | --- |
-| Geometry, modes, palette, toolbar math, settings | `src/core/{geometry,mode,palette,toolbar,settings}.blood` | Done |
-| Direct BGRA->PNG encoder, sound, particles, annotations | `src/core/{image_ops,sound,particles,annotate}.blood` | Done |
-| Unit tests (14 pure Blood tests) | `src/core/core_tests.blood` | Done |
-| Win32 core, DPI, process priority, clipboard, DWM | `src/platform/win32.blood` | Done |
-| Win32 windows, IPC, tray, hooks, shell launch | `src/platform/win32_ui.blood`, `src/platform/cb_addrs.c` | Done |
-| Pure-Blood COM `@indirect` + DXGI Desktop Duplication | `src/platform/{com,dxgi}.blood` | Done |
-| Pure-Blood Direct2D + DXGI SwapChain GPU presenter | `src/platform/d2d.blood` | Done |
-| Premultiplied AA canvas, icons, cached font metrics | `src/ui/{canvas,dib_surface}.blood` | Done |
-| GPU overlay + persistent warm HWND + DIB fallback + offscreen mode | `src/ui/overlay.blood` | Done |
-| Viewport-clamped markup annotation editor | `src/ui/markup.blood` | Done |
-| Redesigned post-capture preview card + hover pause | `src/ui/card.blood` | Done |
-| Always-on-top pin window | `src/ui/pin.blood` | Done |
-| Tray daemon, hotkeys (`Win+Shift+R`), settings INI, installer | `src/app/{daemon,install}.blood` | Done |
-| Windows OCR (`text`) | `src/app/ocr.blood` | Done |
-| Recording and GIF export (`record`, `gif`) | `src/app/recorder.blood` | Done |
-| Preview renderer and compare benchmark | `src/app/{preview,compare}.blood` | Done |
-| Fast offscreen test script | `scripts/test.ps1` | Done |
-
-Notes:
-
-- `src/platform/cb_addrs.c` is the sole C file (~12 lines, symbol-address getters only, zero logic) because Blood `0.0.25` cannot coerce `@c_fn` directly to `u64`.
-- `blood lint` reports zero warnings on v0.2.0.
+| Subsystem | `biopsy` modules | Platforms | Status |
+| --- | --- | --- | --- |
+| Geometry, CLI helpers, modes, palette, toolbar, settings | `src/core/{geometry,cli,mode,palette,toolbar,settings}.blood` | Win / macOS / Linux | Done |
+| Direct BGRA->PNG encoder, sound, particles, annotations | `src/core/{image_ops,sound,particles,annotate}.blood` | Win / macOS / Linux | Done |
+| Pure-Blood SDF canvas & vector icons | `src/ui/canvas.blood` | Win / macOS / Linux | Done |
+| Unit tests (15 pure Blood tests) | `src/core/core_tests.blood` | Win / macOS / Linux | Done |
+| Windows DXGI + Direct2D GPU overlay, tray, hooks, OCR | `src/platform/{com,dxgi,d2d,win32,win32_ui}.blood`, `src/ui/{overlay,card,markup,pin,dib_surface}.blood`, `src/app/*` | Windows | Done |
+| macOS ScreenCaptureKit, AppKit overlay/markup/card/pin, CoreText, Vision OCR, NSPasteboard, NSStatusBar, Carbon hotkeys, LaunchAgent | `src/platform/{unix_abi.h,unix.blood,macos_sys.m,macos_ui.m}`, `src/ui/{unix_overlay,unix_windows}.blood`, `src/app/unix_daemon.blood`, `src/unix_main.blood` | macOS | Done |
+| Linux dynamic X11 (`dlopen` `libX11.so.6`/`libXrandr.so.2`), Wayland `grim`/`wl-copy`, X11 overlay/markup/card/pin, `tesseract` OCR, `Print` hotkeys, XDG autostart | `src/platform/{unix_abi.h,unix.blood,linux_sys.c,linux_ui.c}`, `src/ui/{unix_overlay,unix_windows}.blood`, `src/app/unix_daemon.blood`, `src/unix_main.blood` | Linux | Done |
+| Recording & GIF export (`ffmpeg`) | `src/app/recorder.blood`, `src/app/unix_daemon.blood` | Win / macOS / Linux | Done |
+| 3-OS CI & offscreen tests | `scripts/{test.ps1,build.sh,test.sh,install.sh}`, `.github/workflows/ci.yml` | Win / macOS / Linux | Done |
 
 ## Remaining optional work
 
-- macOS and Linux backends and desktop UI.
-- Native WASAPI loopback and microphone audio mixing during screen recording.
-- Interactive settings window, update checker, and video trim UI.
+- Native Wayland layer-shell interactive overlay (currently uses XWayland/X11 for interactive overlay and `grim` for capture).
+- Native audio capture (WASAPI loopback / CoreAudio / PipeWire) during screen recording.
+- Interactive settings window, self-updater, and video trim UI.
 - Built-in QR decoding.

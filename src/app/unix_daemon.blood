@@ -1,0 +1,292 @@
+namespace biopsy.app.unix_daemon
+
+/// Shared macOS + Linux tray daemon, IPC socket loop, preview generator, recorder/GIF, and installer.
+pub fn load_unix_settings() -> biopsy.core.settings.Settings needs { std.sys.Fs, biopsy.platform.unix.UnixApi } {
+    let home = biopsy.platform.unix.home_dir()
+    let path = biopsy.core.cli.unix_settings_path(home, biopsy.platform.unix.is_macos())
+    let raw: Option<Vec<u8>> = try { std.sys.Fs.read(path)? }
+    match move raw {
+        .Some(bytes) => {
+            let txt = std.text.from_utf8(bytes) ?? ""
+            biopsy.core.settings.parse_settings(txt)
+        }
+        .None => biopsy.core.settings.default_settings()
+    }
+}
+
+pub fn run_preview_unix(out_dir: str) needs { std.sys.Fs, biopsy.platform.unix.UnixApi } fails { std.sys.IoError, image.Error } {
+    std.sys.Fs.make_dir_all(out_dir)?
+    let ow = 1280i32
+    let oh = 720i32
+    let ov_bgra = biopsy.ui.unix_overlay.render_unix_overlay_preview(ow, oh)
+    let ov_png = biopsy.core.image_ops.encode_png_from_bgra(ov_bgra.view_of(), ow.to_u32(), oh.to_u32())?
+    std.sys.Fs.write("$out_dir/overlay.png", ov_png)?
+
+    let (mw, mh, mk_bgra) = biopsy.ui.unix_windows.render_unix_markup_preview()
+    let mk_png = biopsy.core.image_ops.encode_png_from_bgra(mk_bgra.view_of(), mw.to_u32(), mh.to_u32())?
+    std.sys.Fs.write("$out_dir/markup.png", mk_png)?
+
+    let (cw, ch, cd_bgra) = biopsy.ui.unix_windows.render_unix_card_preview()
+    let cd_png = biopsy.core.image_ops.encode_png_from_bgra(cd_bgra.view_of(), cw.to_u32(), ch.to_u32())?
+    std.sys.Fs.write("$out_dir/card.png", cd_png)?
+}
+
+pub fn record_area_unix(
+    rect_in: biopsy.core.geometry.PixelRect,
+    seconds: u64,
+    fps: u32,
+    out_path: str
+) -> u64 needs { std.sys.Fs, std.sys.Process, std.os.Libc, biopsy.platform.unix.UnixApi } fails { std.sys.IoError, std.sys.Nonzero } {
+    let rect = biopsy.core.cli.even_rect(rect_in)
+    let target_fps = std.num.clamp(fps, 5u32, 60u32)
+    let total_frames = std.num.max(seconds, 1u64) * target_fps.to_u64()
+    let frame_ns = 1000000000u64 / target_fps.to_u64()
+    let raw_path = "$out_path.raw"
+    let fd = std.sys.Fs.open(raw_path, std.sys.OpenHow.Truncate)?
+    defer {
+        let _rm: Option<u64> = try { std.sys.Fs.remove(raw_path)?; 0u64 }
+    }
+
+    let write_failed = false
+    let f: u64 = 0u64
+    let start_ns = std.perf.now_ns()
+    while f < total_frames {
+        let cap: Option<Vec<u8>> = try { biopsy.platform.unix.capture_rect(rect)? }
+        match move cap {
+            .Some(bgra) => {
+                let wr: Option<u64> = try { std.sys.Fs.write_all(fd, bgra.view_of())?; 0u64 }
+                match wr { .Some(_) => {}, .None => { write_failed = true; break } }
+            }
+            .None => { write_failed = true; break }
+        }
+        f += 1u64
+        let due_ns = start_ns + f * frame_ns
+        let now_ns = std.perf.now_ns()
+        if due_ns > now_ns {
+            let wait_ms = ((due_ns - now_ns) / 1000000u64).to_u32()
+            if wait_ms > 0u32 { biopsy.platform.unix.sleep_ms(wait_ms) }
+        }
+    }
+    let _cl: Option<u64> = try { std.os.close(move fd)?; 0u64 }
+    if write_failed {
+        fail std.sys.IoError { kind: std.sys.IoKind.Other { code: 1i32 }, path: raw_path.clone() }
+    }
+
+    let size_arg = "${rect.width}x${rect.height}"
+    let fps_arg = "$target_fps"
+    let cmd = std.sys.Command {
+        program: "ffmpeg"
+        args: ["-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "bgra", "-s", size_arg, "-r", fps_arg, "-i", raw_path.clone(), "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", out_path.clone()]
+        cwd: "."
+        stdout: std.sys.Stream.Null
+        stderr: std.sys.Stream.Capture
+        timeout_ns: 120000000000u64
+    }
+    let _ = std.sys.Process.run(cmd)?
+    f
+}
+
+pub fn make_gif_unix(input_mp4: str, out_gif: str, fps: u32, width: u32) needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let filt = "fps=$fps,scale=$width:-1:flags=lanczos,split[s0][s1];[s0]palettegen[p];[s1][p]paletteuse"
+    let cmd = std.sys.Command {
+        program: "ffmpeg"
+        args: ["-y", "-loglevel", "error", "-i", input_mp4.clone(), "-vf", filt, out_gif.clone()]
+        cwd: "."
+        stdout: std.sys.Stream.Null
+        stderr: std.sys.Stream.Capture
+        timeout_ns: 120000000000u64
+    }
+    let _ = std.sys.Process.run(cmd)?
+}
+
+fn finish_snip(
+    move crop: Vec<u8>,
+    w: i32,
+    h: i32,
+    tool: biopsy.core.mode.Tool,
+    cfg: biopsy.core.settings.Settings,
+    offscreen: bool
+) needs { std.sys.Fs, biopsy.platform.unix.UnixApi } {
+    let final_px = move crop
+    if tool == biopsy.core.mode.Tool.Draw {
+        let mk = biopsy.ui.unix_windows.run_unix_markup(w, h, move final_px)
+        if !mk.saved { return }
+        final_px = move mk.pixels
+    }
+
+    let png_res: Option<Vec<u8>> = try { biopsy.core.image_ops.encode_png_from_bgra(final_px.view_of(), w.to_u32(), h.to_u32())? }
+    let png = match move png_res { .Some(b) => move b, .None => return }
+
+    if cfg.copy_to_clipboard {
+        let _ = biopsy.platform.unix.clipboard_set_png(png.view_of())
+    }
+    let home = biopsy.platform.unix.home_dir()
+    let dir = biopsy.core.cli.unix_screenshots_dir(home, biopsy.platform.unix.is_macos())
+    let _md: Option<u64> = try { std.sys.Fs.make_dir_all(dir)?; 0u64 }
+    let slug = biopsy.platform.unix.timestamp_slug()
+    let out_path = "$dir/$slug.png"
+    if cfg.save_to_folder || tool == biopsy.core.mode.Tool.Text {
+        let _wr: Option<u64> = try { std.sys.Fs.write(out_path, png)? ; 0u64 }
+    }
+
+    if tool == biopsy.core.mode.Tool.Text {
+        let _ocr: Option<str> = try { biopsy.platform.unix.run_ocr(out_path)? }
+        return
+    }
+
+    let wav = biopsy.core.sound.shutter_wav()
+    let _ = biopsy.platform.unix.play_wav(wav.view_of())
+
+    let card = biopsy.ui.unix_windows.UnixCardData {
+        title: "biopsy"
+        subtitle: "$w x $h"
+        path: out_path.clone()
+        thumb_w: w
+        thumb_h: h
+        thumb: final_px.clone()
+    }
+    let act = biopsy.ui.unix_windows.show_unix_card(card, offscreen)
+    if act == 1i32 {
+        let mk = biopsy.ui.unix_windows.run_unix_markup(w, h, move final_px)
+        if mk.saved {
+            let p2: Option<Vec<u8>> = try { biopsy.core.image_ops.encode_png_from_bgra(mk.pixels.view_of(), mk.width.to_u32(), mk.height.to_u32())? }
+            match move p2 {
+                .Some(b2) => {
+                    let _ = biopsy.platform.unix.clipboard_set_png(b2.view_of())
+                    let _w2: Option<u64> = try { std.sys.Fs.write(out_path, b2)?; 0u64 }
+                }
+                .None => {}
+            }
+        }
+    } else if act == 2i32 {
+        let _pin: Option<u64> = try { biopsy.ui.unix_windows.run_unix_pin(w, h, final_px.view_of())?; 0u64 }
+    } else if act == 3i32 {
+        let _ = biopsy.platform.unix.clipboard_set_png(png.view_of())
+    } else if act == 4i32 {
+        let _ = biopsy.platform.unix.open_path(out_path, true)
+    } else if act == 6i32 {
+        let _ = biopsy.platform.unix.open_path(out_path, false)
+    }
+}
+
+fn run_one_snip(mode: biopsy.core.mode.Mode, cfg: biopsy.core.settings.Settings, offscreen: bool, mut last_rect: biopsy.core.geometry.PixelRect) needs { std.sys.Fs, biopsy.platform.unix.UnixApi } {
+    let mons = biopsy.platform.unix.list_monitors()
+    let bounds = biopsy.platform.unix.virtual_bounds(mons.view_of())
+    let rects: Vec<biopsy.core.geometry.PixelRect> = []
+    let i: u64 = 0u64
+    while i < mons.len() {
+        rects.push(mons[i].rect)
+        i += 1u64
+    }
+    let cap: Option<Vec<u8>> = if offscreen {
+        .Some(Vec.filled<u8>(bounds.width.to_u64() * bounds.height.to_u64() * 4u64, 220u8))
+    } else {
+        try { biopsy.platform.unix.capture_rect(bounds)? }
+    }
+    let frame = match move cap { .Some(f) => move f, .None => return }
+    let frame_copy = frame.clone()
+    let outcome = biopsy.ui.unix_overlay.run_unix_overlay(bounds, move rects, move frame, mode, cfg, offscreen)
+    if !outcome.accepted { return }
+    if outcome.picked_color {
+        let _ = biopsy.platform.unix.clipboard_set_text(biopsy.core.cli.hex_rgb(outcome.r, outcome.g, outcome.b))
+        return
+    }
+    let r = outcome.rect
+    if r.width <= 0i32 || r.height <= 0i32 { return }
+    last_rect = r
+    let crop = biopsy.core.image_ops.crop_bgra(
+        frame_copy.view_of(),
+        bounds.width.to_u64(),
+        (r.left - bounds.left).to_u64(),
+        (r.top - bounds.top).to_u64(),
+        r.width.to_u64(),
+        r.height.to_u64()
+    )
+    if outcome.mode == biopsy.core.mode.Mode.Freeform && outcome.free_xs.len() > 2u64 {
+        let rel_xs: Vec<f32> = []
+        let rel_ys: Vec<f32> = []
+        let k: u64 = 0u64
+        while k < outcome.free_xs.len() {
+            rel_xs.push((outcome.free_xs[k] - r.left).to_f32())
+            rel_ys.push((outcome.free_ys[k] - r.top).to_f32())
+            k += 1u64
+        }
+        biopsy.core.image_ops.keep_inside_polygon(mut crop, r.width.to_u64(), r.height.to_u64(), rel_xs.view_of(), rel_ys.view_of())
+    }
+    finish_snip(move crop, r.width, r.height, outcome.tool, cfg, offscreen)
+}
+
+pub fn run_unix_daemon(flags: i32) needs { std.sys.Fs, biopsy.platform.unix.UnixApi } {
+    let offscreen = (flags & 2i32) != 0i32
+    let home = biopsy.platform.unix.home_dir()
+    let sock = biopsy.core.cli.unix_socket_path(home, biopsy.platform.unix.is_macos())
+    let listen_fd = biopsy.platform.unix.ipc_listen(sock)
+    if listen_fd < 0i32 { return }
+    defer { biopsy.platform.unix.ipc_close(listen_fd, sock) }
+
+    let _ = biopsy.platform.unix.daemon_setup(flags)
+    defer { biopsy.platform.unix.daemon_teardown() }
+
+    let cfg = load_unix_settings()
+    let last_rect = biopsy.core.geometry.PixelRect { left: 0i32, top: 0i32, width: 0i32, height: 0i32 }
+    let running = true
+
+    while running {
+        let msg = biopsy.platform.unix.ipc_poll(listen_fd, 40i32)
+        if std.text.len(msg) == 0u64 {
+            msg = biopsy.platform.unix.daemon_poll_hotkey()
+        }
+        if std.text.len(msg) > 0u64 {
+            let (verb, arg) = biopsy.core.cli.parse_ipc_verb(msg)
+            if verb == "quit" {
+                running = false
+            } else if verb == "capture" {
+                if arg == "last" && last_rect.width > 0i32 && last_rect.height > 0i32 {
+                    let cap: Option<Vec<u8>> = try { biopsy.platform.unix.capture_rect(last_rect)? }
+                    match move cap {
+                        .Some(px) => finish_snip(move px, last_rect.width, last_rect.height, biopsy.core.mode.Tool.Snip, cfg, offscreen)
+                        .None => {}
+                    }
+                } else {
+                    let m = match biopsy.core.mode.parse_mode(arg) { .Some(pm) => pm, .None => cfg.default_mode }
+                    run_one_snip(m, cfg, offscreen, mut last_rect)
+                }
+            }
+        }
+    }
+}
+
+pub fn install_self_unix() needs { std.sys.Stdio, std.sys.Fs, std.sys.Process, biopsy.platform.unix.UnixApi } fails { std.sys.IoError, std.sys.Nonzero } {
+    let home = biopsy.platform.unix.home_dir()
+    let src = biopsy.platform.unix.exe_path()
+    let dst = biopsy.core.cli.unix_install_bin_path(home)
+    let sock = biopsy.core.cli.unix_socket_path(home, biopsy.platform.unix.is_macos())
+    let _ = biopsy.platform.unix.ipc_send(sock, "quit")
+    biopsy.platform.unix.sleep_ms(120u32)
+
+    std.sys.Fs.make_dir_all("$home/.local/bin")?
+    if src != dst && std.text.len(src) > 0u64 {
+        let bytes = std.sys.Fs.read(src)?
+        std.sys.Fs.write(dst, bytes)?
+        let chmod = std.sys.Command {
+            program: "chmod"
+            args: ["755", dst.clone()]
+            cwd: "."
+            stdout: std.sys.Stream.Null
+            stderr: std.sys.Stream.Null
+            timeout_ns: 5000000000u64
+        }
+        let _ = std.sys.Process.run(chmod)?
+    }
+    let _ = biopsy.platform.unix.install_autostart(dst, false)
+    std.sys.Stdio.write_out(std.bytes.of_str("installed $dst\n").view_of())?
+}
+
+pub fn uninstall_self_unix() needs { std.sys.Stdio, biopsy.platform.unix.UnixApi } fails { std.sys.IoError } {
+    let home = biopsy.platform.unix.home_dir()
+    let sock = biopsy.core.cli.unix_socket_path(home, biopsy.platform.unix.is_macos())
+    let _ = biopsy.platform.unix.ipc_send(sock, "quit")
+    let dst = biopsy.core.cli.unix_install_bin_path(home)
+    let _ = biopsy.platform.unix.install_autostart(dst, true)
+    std.sys.Stdio.write_out(std.bytes.of_str("uninstalled biopsy startup hook\n").view_of())?
+}

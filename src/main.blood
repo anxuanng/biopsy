@@ -1,6 +1,6 @@
 namespace biopsy.main
 
-const VERSION: str = "0.2.0"
+const VERSION: str = "0.3.0"
 
 const HELP: str = "biopsy - fast screen snips in Blood\n\nusage\n  biopsy [daemon [--no-hooks] [--offscreen]]\n  biopsy screens [--json]\n  biopsy capture [region|window|screen|freeform|last] [--screen N | --rect X,Y,W,H]\n                 [--out FILE] [--format png|jpg] [--no-clipboard] [--no-save] [--json]\n  biopsy edit FILE\n  biopsy pin FILE\n  biopsy text FILE\n  biopsy record [--screen N | --rect X,Y,W,H] [--seconds N] [--fps N] [--out FILE] [--json]\n  biopsy gif FILE [--fps N] [--width N] [--out FILE]\n  biopsy preview [DIR]\n  biopsy bench [ROUNDS]\n  biopsy bench compare [ROUNDS]\n  biopsy install | uninstall | quit\n  biopsy --version | -V | --help | -h\n"
 

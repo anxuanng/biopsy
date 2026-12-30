@@ -1,0 +1,435 @@
+namespace biopsy.ui.unix_windows
+
+// Shared macOS + Linux interactive windows:
+// 1) Markup editor (pen, arrow, box, highlighter, pixelate, 5 swatches, undo/redo, save)
+// 2) Redesigned non-blocking preview card (aspect-fit thumbnail, WxH pill, edit/pin/copy/dir, countdown)
+// 3) Always-on-top Pin window (drag move, scroll zoom, Ctrl/Cmd+scroll opacity, Ctrl+C copy)
+
+pub struct UnixMarkupOutcome {
+    pub saved: bool
+    pub width: i32
+    pub height: i32
+    pub pixels: Vec<u8>
+}
+
+pub struct UnixCardData {
+    pub title: str
+    pub subtitle: str
+    pub path: str
+    pub thumb_w: i32
+    pub thumb_h: i32
+    pub thumb: Vec<u8>
+}
+
+fn draw_area_thumb(mut c: biopsy.ui.canvas.Canvas, src: [u8], sw: i32, sh: i32, dx: i32, dy: i32, dw: i32, dh: i32) {
+    if sw <= 0i32 || sh <= 0i32 || dw <= 0i32 || dh <= 0i32 { return }
+    let py: i32 = 0i32
+    while py < dh {
+        let sy0 = (py * sh) / dh
+        let sy1 = std.num.min(std.num.max(((py + 1i32) * sh) / dh, sy0 + 1i32), sh)
+        let px: i32 = 0i32
+        while px < dw {
+            let sx0 = (px * sw) / dw
+            let sx1 = std.num.min(std.num.max(((px + 1i32) * sw) / dw, sx0 + 1i32), sw)
+            let sr: u32 = 0u32
+            let sg: u32 = 0u32
+            let sb: u32 = 0u32
+            let cnt: u32 = 0u32
+            let sy = sy0
+            while sy < sy1 {
+                let row = sy.to_u64() * sw.to_u64() * 4u64
+                let sx = sx0
+                while sx < sx1 {
+                    let off = row + sx.to_u64() * 4u64
+                    if off + 2u64 < src.len() {
+                        sb += src[off].to_u32()
+                        sg += src[off + 1u64].to_u32()
+                        sr += src[off + 2u64].to_u32()
+                        cnt += 1u32
+                    }
+                    sx += 1i32
+                }
+                sy += 1i32
+            }
+            if cnt > 0u32 {
+                biopsy.ui.canvas.blend_px_at(
+                    mut c, dx + px, dy + py,
+                    (sr / cnt).to_f32() / 255.0f32,
+                    (sg / cnt).to_f32() / 255.0f32,
+                    (sb / cnt).to_f32() / 255.0f32,
+                    1.0f32
+                )
+            }
+            px += 1i32
+        }
+        py += 1i32
+    }
+}
+
+fn render_markup_frame(
+    mut c: biopsy.ui.canvas.Canvas,
+    base: [u8],
+    img_w: i32,
+    img_h: i32,
+    stack: biopsy.core.annotate.AnnotationStack,
+    tool_idx: i32,
+    color_idx: i32,
+    p: biopsy.core.palette.Palette
+) needs { biopsy.platform.unix.UnixApi } {
+    let bar_h = 48i32
+    biopsy.ui.canvas.clear_rgba(mut c, p.surface)
+    biopsy.ui.canvas.fill_rect(mut c, 0i32, 0i32, c.width, bar_h, p.ink_panel)
+    biopsy.ui.canvas.fill_rect(mut c, 0i32, bar_h - 1i32, c.width, 1i32, p.rule)
+
+    // Render annotated image centered below top toolbar.
+    let img_canvas = biopsy.ui.canvas.new_canvas(img_w, img_h)
+    biopsy.ui.canvas.copy_full(mut img_canvas, base)
+    biopsy.core.annotate.flatten_onto(mut img_canvas, stack, 0.0f32, 0.0f32)
+    let fit = biopsy.core.cli.aspect_fit(img_w, img_h, c.width - 16i32, c.height - bar_h - 16i32)
+    draw_area_thumb(mut c, img_canvas.pixels.view_of(), img_w, img_h, 8i32 + fit.left, bar_h + 8i32 + fit.top, fit.width, fit.height)
+
+    // Top toolbar: 5 tools + 5 swatches + Undo / Save
+    let names = ["Pen", "Arrow", "Box", "Mark", "Blur"]
+    let x = 12i32
+    let i: i32 = 0i32
+    while i < 5i32 {
+        let active = tool_idx == i
+        let bw = 54i32
+        biopsy.ui.canvas.fill_rounded_rect(mut c, x.to_f32(), 9.0f32, bw.to_f32(), 30.0f32, 8.0f32, if active { p.accent } else { p.surface_2 })
+        let fg = if active { p.accent_fg } else { p.text }
+        biopsy.platform.unix.draw_text_rgba(mut c, x, 9i32, bw, 30i32, names[i.to_u64()], 12i32, 1i32, fg, biopsy.platform.unix.ALIGN_CENTER)
+        x += bw + 6i32
+        i += 1i32
+    }
+    x += 8i32
+    let s: i32 = 0i32
+    while s < 5i32 {
+        let (sr, sg, sb) = biopsy.core.annotate.swatch_rgb(s)
+        biopsy.ui.canvas.draw_circle_fill(mut c, (x + 11i32).to_f32(), 24.0f32, 9.0f32, biopsy.core.palette.rgb(sr, sg, sb, 1.0f32))
+        if color_idx == s {
+            biopsy.ui.canvas.draw_circle_ring(mut c, (x + 11i32).to_f32(), 24.0f32, 12.0f32, 1.8f32, p.accent)
+        }
+        x += 28i32
+        s += 1i32
+    }
+    let save_x = c.width - 74i32
+    biopsy.ui.canvas.fill_rounded_rect(mut c, save_x.to_f32(), 9.0f32, 62.0f32, 30.0f32, 8.0f32, p.accent)
+    biopsy.platform.unix.draw_text_rgba(mut c, save_x, 9i32, 62i32, 30i32, "Save", 12i32, 1i32, p.accent_fg, biopsy.platform.unix.ALIGN_CENTER)
+}
+
+fn shape_for_idx(idx: i32) -> biopsy.core.annotate.ShapeKind {
+    if idx == 0i32 { biopsy.core.annotate.ShapeKind.Pen }
+    else if idx == 1i32 { biopsy.core.annotate.ShapeKind.Arrow }
+    else if idx == 2i32 { biopsy.core.annotate.ShapeKind.RectBox }
+    else if idx == 3i32 { biopsy.core.annotate.ShapeKind.Marker }
+    else { biopsy.core.annotate.ShapeKind.Blur }
+}
+
+pub fn run_unix_markup(img_w: i32, img_h: i32, move pixels: Vec<u8>) -> UnixMarkupOutcome needs { biopsy.platform.unix.UnixApi } {
+    let mons = biopsy.platform.unix.list_monitors()
+    let mon = mons[0u64].rect
+    let win_w = std.num.clamp(img_w + 32i32, 540i32, std.num.max(540i32, mon.width - 80i32))
+    let win_h = std.num.clamp(img_h + 72i32, 360i32, std.num.max(360i32, mon.height - 96i32))
+    let rect = biopsy.core.geometry.PixelRect {
+        left: mon.left + (mon.width - win_w) / 2i32
+        top: mon.top + (mon.height - win_h) / 2i32
+        width: win_w
+        height: win_h
+    }
+    let dark = biopsy.platform.unix.is_dark_mode()
+    let p = biopsy.core.palette.for_mode(if dark { biopsy.core.palette.ThemeMode.Dark } else { biopsy.core.palette.ThemeMode.Light })
+    let stack = biopsy.core.annotate.new_stack()
+    let tool_idx = 1i32
+    let color_idx = 0i32
+    let c = biopsy.ui.canvas.new_canvas(win_w, win_h)
+    let win = biopsy.platform.unix.win_open(biopsy.platform.unix.WIN_MARKUP, rect, false, "biopsy markup")
+    if win == 0u64 {
+        return UnixMarkupOutcome { saved: false, width: img_w, height: img_h, pixels: move pixels }
+    }
+    defer { biopsy.platform.unix.win_close(win) }
+
+    render_markup_frame(mut c, pixels.view_of(), img_w, img_h, stack, tool_idx, color_idx, p)
+    let _ = biopsy.platform.unix.win_present(win, c.pixels.view_of(), c.width, c.height)
+
+    let bar_h = 48i32
+    let drawing = false
+    let sx = 0.0f32
+    let sy = 0.0f32
+    let pts_x: Vec<f32> = []
+    let pts_y: Vec<f32> = []
+    let done = false
+    let saved = false
+
+    while !done {
+        let ev = biopsy.platform.unix.win_poll_event(win, 20i32)
+        if ev.kind == biopsy.platform.unix.EV_CLOSE { done = true }
+        else if ev.kind == biopsy.platform.unix.EV_KEY_DOWN {
+            if ev.a == 27i32 { done = true; saved = false }
+            else if ev.a == 13i32 { done = true; saved = true }
+            else if ev.a == 90i32 && (ev.mods & biopsy.platform.unix.MOD_CTRL) != 0i32 {
+                if biopsy.core.annotate.undo(mut stack) {
+                    render_markup_frame(mut c, pixels.view_of(), img_w, img_h, stack, tool_idx, color_idx, p)
+                    let _ = biopsy.platform.unix.win_present(win, c.pixels.view_of(), c.width, c.height)
+                }
+            } else if ev.a == 89i32 && (ev.mods & biopsy.platform.unix.MOD_CTRL) != 0i32 {
+                if biopsy.core.annotate.redo(mut stack) {
+                    render_markup_frame(mut c, pixels.view_of(), img_w, img_h, stack, tool_idx, color_idx, p)
+                    let _ = biopsy.platform.unix.win_present(win, c.pixels.view_of(), c.width, c.height)
+                }
+            }
+        } else if ev.kind == biopsy.platform.unix.EV_MOUSE_DOWN && ev.c == 1i32 {
+            if ev.b < bar_h {
+                if ev.a >= win_w - 74i32 { saved = true; done = true }
+                else if ev.a >= 12i32 && ev.a < 12i32 + 5i32 * 60i32 {
+                    tool_idx = std.num.clamp((ev.a - 12i32) / 60i32, 0i32, 4i32)
+                    render_markup_frame(mut c, pixels.view_of(), img_w, img_h, stack, tool_idx, color_idx, p)
+                    let _ = biopsy.platform.unix.win_present(win, c.pixels.view_of(), c.width, c.height)
+                } else if ev.a >= 320i32 && ev.a < 320i32 + 5i32 * 28i32 {
+                    color_idx = std.num.clamp((ev.a - 320i32) / 28i32, 0i32, 4i32)
+                    render_markup_frame(mut c, pixels.view_of(), img_w, img_h, stack, tool_idx, color_idx, p)
+                    let _ = biopsy.platform.unix.win_present(win, c.pixels.view_of(), c.width, c.height)
+                }
+            } else {
+                let fit = biopsy.core.cli.aspect_fit(img_w, img_h, win_w - 16i32, win_h - bar_h - 16i32)
+                sx = ((ev.a - (8i32 + fit.left)).to_f32() * img_w.to_f32()) / std.num.max(fit.width, 1i32).to_f32()
+                sy = ((ev.b - (bar_h + 8i32 + fit.top)).to_f32() * img_h.to_f32()) / std.num.max(fit.height, 1i32).to_f32()
+                pts_x = [sx]
+                pts_y = [sy]
+                drawing = true
+            }
+        } else if ev.kind == biopsy.platform.unix.EV_MOUSE_MOVE && drawing {
+            let fit = biopsy.core.cli.aspect_fit(img_w, img_h, win_w - 16i32, win_h - bar_h - 16i32)
+            let nx = ((ev.a - (8i32 + fit.left)).to_f32() * img_w.to_f32()) / std.num.max(fit.width, 1i32).to_f32()
+            let ny = ((ev.b - (bar_h + 8i32 + fit.top)).to_f32() * img_h.to_f32()) / std.num.max(fit.height, 1i32).to_f32()
+            pts_x.push(nx)
+            pts_y.push(ny)
+        } else if ev.kind == biopsy.platform.unix.EV_MOUSE_UP && drawing {
+            drawing = false
+            let fit = biopsy.core.cli.aspect_fit(img_w, img_h, win_w - 16i32, win_h - bar_h - 16i32)
+            let ex = ((ev.a - (8i32 + fit.left)).to_f32() * img_w.to_f32()) / std.num.max(fit.width, 1i32).to_f32()
+            let ey = ((ev.b - (bar_h + 8i32 + fit.top)).to_f32() * img_h.to_f32()) / std.num.max(fit.height, 1i32).to_f32()
+            let (sr, sg, sb) = biopsy.core.annotate.swatch_rgb(color_idx)
+            biopsy.core.annotate.push_shape(mut stack, biopsy.core.annotate.Annotation {
+                kind: shape_for_idx(tool_idx)
+                r: sr, g: sg, b: sb
+                x0: sx, y0: sy, x1: ex, y1: ey
+                xs: move pts_x, ys: move pts_y
+            })
+            pts_x = []
+            pts_y = []
+            render_markup_frame(mut c, pixels.view_of(), img_w, img_h, stack, tool_idx, color_idx, p)
+            let _ = biopsy.platform.unix.win_present(win, c.pixels.view_of(), c.width, c.height)
+        }
+    }
+
+    if saved {
+        let out_c = biopsy.ui.canvas.new_canvas(img_w, img_h)
+        biopsy.ui.canvas.copy_full(mut out_c, pixels.view_of())
+        biopsy.core.annotate.flatten_onto(mut out_c, stack, 0.0f32, 0.0f32)
+        return UnixMarkupOutcome { saved: true, width: img_w, height: img_h, pixels: move out_c.pixels }
+    }
+    UnixMarkupOutcome { saved: false, width: img_w, height: img_h, pixels: move pixels }
+}
+
+pub fn render_unix_card(mut c: biopsy.ui.canvas.Canvas, data: UnixCardData, progress: f32, p: biopsy.core.palette.Palette) needs { biopsy.platform.unix.UnixApi } {
+    let cw = c.width
+    let ch = c.height
+    biopsy.ui.canvas.clear_rgba(mut c, p.surface)
+    biopsy.ui.canvas.fill_rounded_rect(mut c, 0.0f32, 0.0f32, cw.to_f32(), ch.to_f32(), 14.0f32, p.surface)
+    biopsy.ui.canvas.stroke_rounded_rect(mut c, 0.5f32, 0.5f32, cw.to_f32() - 1.0f32, ch.to_f32() - 1.0f32, 14.0f32, 1.0f32, p.rule)
+
+    let px = 12i32
+    let py = 12i32
+    let pw = cw - 24i32
+    let ph = 132i32
+    biopsy.ui.canvas.fill_rounded_rect(mut c, px.to_f32(), py.to_f32(), pw.to_f32(), ph.to_f32(), 8.0f32, p.surface_2)
+    let fit = biopsy.core.cli.aspect_fit(data.thumb_w, data.thumb_h, pw, ph)
+    draw_area_thumb(mut c, data.thumb.view_of(), data.thumb_w, data.thumb_h, px + fit.left, py + fit.top, fit.width, fit.height)
+
+    // Frosted metadata pill bottom-left of thumbnail
+    let (mw, _) = biopsy.platform.unix.measure_text(data.subtitle, 11i32, 2i32)
+    let pill_w = std.num.min(mw + 14i32, pw - 16i32)
+    biopsy.ui.canvas.fill_rounded_rect(mut c, (px + 8i32).to_f32(), (py + ph - 28i32).to_f32(), pill_w.to_f32(), 20.0f32, 6.0f32, p.ink_panel)
+    biopsy.platform.unix.draw_text_rgba(mut c, px + 8i32, py + ph - 28i32, pill_w, 20i32, data.subtitle, 11i32, 2i32, p.text, biopsy.platform.unix.ALIGN_CENTER)
+
+    // Frosted close pill top-right
+    biopsy.ui.canvas.fill_rounded_rect(mut c, (px + pw - 26i32).to_f32(), (py + 6i32).to_f32(), 20.0f32, 20.0f32, 10.0f32, p.ink_panel)
+    biopsy.ui.canvas.draw_icon(mut c, 8i32, (px + pw - 16i32).to_f32(), (py + 16i32).to_f32(), p.text_dim)
+
+    // 4 equal-width action pills: edit, pin, copy, dir
+    let acts = ["edit", "pin", "copy", "dir"]
+    let btn_y = 156i32
+    let btn_h = 30i32
+    let gap = 6i32
+    let btn_w = (pw - gap * 3i32) / 4i32
+    let i: i32 = 0i32
+    while i < 4i32 {
+        let bx = px + i * (btn_w + gap)
+        biopsy.ui.canvas.fill_rounded_rect(mut c, bx.to_f32(), btn_y.to_f32(), btn_w.to_f32(), btn_h.to_f32(), 8.0f32, p.surface_2)
+        biopsy.ui.canvas.stroke_rounded_rect(mut c, bx.to_f32(), btn_y.to_f32(), btn_w.to_f32(), btn_h.to_f32(), 8.0f32, 1.0f32, p.rule)
+        biopsy.platform.unix.draw_text_rgba(mut c, bx, btn_y, btn_w, btn_h, acts[i.to_u64()], 12i32, 1i32, p.text, biopsy.platform.unix.ALIGN_CENTER)
+        i += 1i32
+    }
+
+    // Countdown progress bar along bottom
+    let bar_w = ((cw - 24i32).to_f32() * std.num.clamp(progress, 0.0f32, 1.0f32)).to_i32()
+    if bar_w > 0i32 {
+        biopsy.ui.canvas.fill_rect(mut c, 12i32, ch - 4i32, bar_w, 2i32, p.accent)
+    }
+}
+
+/// Shows the non-blocking preview card and returns chosen action:
+/// `0` dismissed, `1` edit, `2` pin, `3` copy, `4` reveal folder, `6` open image.
+pub fn show_unix_card(data: UnixCardData, offscreen: bool) -> i32 needs { biopsy.platform.unix.UnixApi } {
+    let cw = 304i32
+    let ch = 204i32
+    let mons = biopsy.platform.unix.list_monitors()
+    let mon = mons[0u64].rect
+    let rect = biopsy.core.geometry.PixelRect {
+        left: mon.left + mon.width - cw - 18i32
+        top: mon.top + mon.height - ch - 48i32
+        width: cw
+        height: ch
+    }
+    let dark = biopsy.platform.unix.is_dark_mode()
+    let p = biopsy.core.palette.for_mode(if dark { biopsy.core.palette.ThemeMode.Dark } else { biopsy.core.palette.ThemeMode.Light })
+    let c = biopsy.ui.canvas.new_canvas(cw, ch)
+    let win = biopsy.platform.unix.win_open(biopsy.platform.unix.WIN_CARD, rect, offscreen, "biopsy preview")
+    if win == 0u64 { return 0i32 }
+    defer { biopsy.platform.unix.win_close(win) }
+
+    render_unix_card(mut c, data, 1.0f32, p)
+    let _ = biopsy.platform.unix.win_present(win, c.pixels.view_of(), cw, ch)
+    if offscreen {
+        biopsy.platform.unix.sleep_ms(40u32)
+        return 0i32
+    }
+
+    let elapsed_ms: i32 = 0i32
+    let hovered = false
+    while elapsed_ms < 4500i32 {
+        let ev = biopsy.platform.unix.win_poll_event(win, 50i32)
+        if ev.kind == biopsy.platform.unix.EV_CLOSE || (ev.kind == biopsy.platform.unix.EV_KEY_DOWN && ev.a == 27i32) {
+            return 0i32
+        }
+        if ev.kind == biopsy.platform.unix.EV_MOUSE_MOVE {
+            hovered = ev.a >= 0i32 && ev.a < cw && ev.b >= 0i32 && ev.b < ch
+        } else if ev.kind == biopsy.platform.unix.EV_MOUSE_DOWN && ev.c == 1i32 {
+            if ev.a >= cw - 38i32 && ev.b <= 38i32 { return 0i32 }
+            if ev.b >= 156i32 && ev.b <= 186i32 && ev.a >= 12i32 && ev.a <= cw - 12i32 {
+                let idx = std.num.clamp((ev.a - 12i32) / 71i32, 0i32, 3i32)
+                return idx + 1i32
+            }
+            if ev.b >= 12i32 && ev.b <= 144i32 { return 6i32 }
+        }
+        if !hovered {
+            elapsed_ms += 50i32
+            let prog = 1.0f32 - (elapsed_ms.to_f32() / 4500.0f32)
+            render_unix_card(mut c, data, prog, p)
+            let _ = biopsy.platform.unix.win_present(win, c.pixels.view_of(), cw, ch)
+        }
+    }
+    0i32
+}
+
+pub fn run_unix_pin(img_w: i32, img_h: i32, pixels: [u8]) needs { biopsy.platform.unix.UnixApi } fails { image.Error } {
+    let mons = biopsy.platform.unix.list_monitors()
+    let mon = mons[0u64].rect
+    let cur_w = std.num.clamp(img_w, 80i32, std.num.max(80i32, mon.width - 80i32))
+    let cur_h = std.num.clamp(img_h, 80i32, std.num.max(80i32, mon.height - 80i32))
+    let wx = mon.left + (mon.width - cur_w) / 2i32
+    let wy = mon.top + (mon.height - cur_h) / 2i32
+    let win = biopsy.platform.unix.win_open(
+        biopsy.platform.unix.WIN_PIN,
+        biopsy.core.geometry.PixelRect { left: wx, top: wy, width: cur_w, height: cur_h },
+        false,
+        "biopsy pin"
+    )
+    if win == 0u64 { return }
+    defer { biopsy.platform.unix.win_close(win) }
+
+    let c = biopsy.ui.canvas.new_canvas(cur_w, cur_h)
+    draw_area_thumb(mut c, pixels, img_w, img_h, 0i32, 0i32, cur_w, cur_h)
+    let _ = biopsy.platform.unix.win_present(win, c.pixels.view_of(), cur_w, cur_h)
+
+    let alpha = 255i32
+    let scale = 1.0f32
+    let dragging = false
+    let drag_ox = 0i32
+    let drag_oy = 0i32
+    let done = false
+    while !done {
+        let ev = biopsy.platform.unix.win_poll_event(win, 25i32)
+        if ev.kind == biopsy.platform.unix.EV_CLOSE || ev.kind == biopsy.platform.unix.EV_DBLCLICK {
+            done = true
+        } else if ev.kind == biopsy.platform.unix.EV_KEY_DOWN {
+            if ev.a == 27i32 { done = true }
+            else if ev.a == 67i32 && (ev.mods & biopsy.platform.unix.MOD_CTRL) != 0i32 {
+                let png = biopsy.core.image_ops.encode_png_from_bgra(pixels, img_w.to_u32(), img_h.to_u32())?
+                let _ = biopsy.platform.unix.clipboard_set_png(png.view_of())
+            }
+        } else if ev.kind == biopsy.platform.unix.EV_MOUSE_DOWN && ev.c == 1i32 {
+            dragging = true; drag_ox = ev.a; drag_oy = ev.b
+        } else if ev.kind == biopsy.platform.unix.EV_MOUSE_UP {
+            dragging = false
+        } else if ev.kind == biopsy.platform.unix.EV_MOUSE_MOVE && dragging {
+            wx += ev.a - drag_ox
+            wy += ev.b - drag_oy
+            biopsy.platform.unix.win_move(win, wx, wy, cur_w, cur_h)
+        } else if ev.kind == biopsy.platform.unix.EV_WHEEL {
+            if (ev.mods & biopsy.platform.unix.MOD_CTRL) != 0i32 {
+                alpha = std.num.clamp(alpha + (if ev.a > 0i32 { 20i32 } else { -20i32 }), 55i32, 255i32)
+                biopsy.platform.unix.win_set_opacity(win, alpha)
+            } else {
+                scale = std.num.clamp(scale + (if ev.a > 0i32 { 0.1f32 } else { -0.1f32 }), 0.25f32, 3.0f32)
+                cur_w = std.num.max((img_w.to_f32() * scale).to_i32(), 64i32)
+                cur_h = std.num.max((img_h.to_f32() * scale).to_i32(), 64i32)
+                biopsy.platform.unix.win_move(win, wx, wy, cur_w, cur_h)
+                let nc = biopsy.ui.canvas.new_canvas(cur_w, cur_h)
+                draw_area_thumb(mut nc, pixels, img_w, img_h, 0i32, 0i32, cur_w, cur_h)
+                let _ = biopsy.platform.unix.win_present(win, nc.pixels.view_of(), cur_w, cur_h)
+            }
+        }
+    }
+}
+
+pub fn render_unix_markup_preview() -> (i32, i32, Vec<u8>) needs { biopsy.platform.unix.UnixApi } {
+    let iw = 520i32
+    let ih = 320i32
+    let base = Vec.filled<u8>(iw.to_u64() * ih.to_u64() * 4u64, 244u8)
+    let stack = biopsy.core.annotate.new_stack()
+    biopsy.core.annotate.push_shape(mut stack, biopsy.core.annotate.Annotation {
+        kind: biopsy.core.annotate.ShapeKind.Arrow, r: 0xE5u8, g: 0x48u8, b: 0x4Du8,
+        x0: 80.0f32, y0: 210.0f32, x1: 240.0f32, y1: 110.0f32, xs: [], ys: []
+    })
+    biopsy.core.annotate.push_shape(mut stack, biopsy.core.annotate.Annotation {
+        kind: biopsy.core.annotate.ShapeKind.RectBox, r: 0x25u8, g: 0x63u8, b: 0xEBu8,
+        x0: 260.0f32, y0: 70.0f32, x1: 450.0f32, y1: 185.0f32, xs: [], ys: []
+    })
+    let c = biopsy.ui.canvas.new_canvas(600i32, 410i32)
+    render_markup_frame(mut c, base.view_of(), iw, ih, stack, 1i32, 0i32, biopsy.core.palette.light())
+    (600i32, 410i32, move c.pixels)
+}
+
+pub fn render_unix_card_preview() -> (i32, i32, Vec<u8>) needs { biopsy.platform.unix.UnixApi } {
+    let tw = 240i32
+    let th = 135i32
+    let thumb = Vec.filled<u8>(tw.to_u64() * th.to_u64() * 4u64, 255u8)
+    let y: i32 = 0i32
+    while y < th {
+        let x: i32 = 0i32
+        while x < tw {
+            let off = (y.to_u64() * tw.to_u64() + x.to_u64()) * 4u64
+            thumb[off] = (64i32 + (x * 120i32) / tw).to_u8()
+            thumb[off + 1u64] = (52i32 + (y * 110i32) / th).to_u8()
+            thumb[off + 2u64] = (180i32 - (y * 90i32) / th).to_u8()
+            thumb[off + 3u64] = 255u8
+            x += 1i32
+        }
+        y += 1i32
+    }
+    let data = UnixCardData { title: "biopsy", subtitle: "1920 x 1080", path: "shot.png", thumb_w: tw, thumb_h: th, thumb: move thumb }
+    let c = biopsy.ui.canvas.new_canvas(304i32, 204i32)
+    render_unix_card(mut c, data, 0.72f32, biopsy.core.palette.light())
+    (304i32, 204i32, move c.pixels)
+}

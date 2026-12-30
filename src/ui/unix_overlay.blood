@@ -1,0 +1,599 @@
+namespace biopsy.ui.unix_overlay
+
+/// Full interactive selection overlay for macOS and Linux using pure-Blood SDF rendering
+/// (`biopsy.ui.canvas`) and native text blitting (`biopsy.platform.unix`).
+@derive(Copy)
+pub struct BarHit {
+    pub x: f32
+    pub y: f32
+    pub w: f32
+    pub h: f32
+    pub kind: i32
+}
+
+pub struct UnixOverlayOutcome {
+    pub accepted: bool
+    pub rect: biopsy.core.geometry.PixelRect
+    pub mode: biopsy.core.mode.Mode
+    pub tool: biopsy.core.mode.Tool
+    pub picked_color: bool
+    pub r: u8
+    pub g: u8
+    pub b: u8
+    pub free_xs: Vec<i32>
+    pub free_ys: Vec<i32>
+}
+
+pub struct UnixOverlayState {
+    pub bounds: biopsy.core.geometry.PixelRect
+    pub monitors: Vec<biopsy.core.geometry.PixelRect>
+    pub frame: Vec<u8>
+    pub shaded: Vec<u8>
+    pub windows: Vec<biopsy.core.geometry.PixelRect>
+    pub windows_loaded: bool
+    pub mode: biopsy.core.mode.Mode
+    pub tool: biopsy.core.mode.Tool
+    pub cursor_x: i32
+    pub cursor_y: i32
+    pub press_x: i32
+    pub press_y: i32
+    pub pressed: bool
+    pub dragging: bool
+    pub dock: biopsy.core.toolbar.ToolbarDock
+    pub bar_x: f32
+    pub bar_y: f32
+    pub bar_w: f32
+    pub bar_h: f32
+    pub hits: Vec<BarHit>
+    pub space_held: bool
+    pub shift_held: bool
+    pub show_loupe: bool
+    pub show_crosshair: bool
+    pub free_xs: Vec<i32>
+    pub free_ys: Vec<i32>
+    pub particles: biopsy.core.particles.ParticleSystem
+    pub theme: biopsy.core.palette.Palette
+    pub done: bool
+    pub accepted: bool
+    pub result_rect: biopsy.core.geometry.PixelRect
+    pub picked_color: bool
+    pub pick_r: u8
+    pub pick_g: u8
+    pub pick_b: u8
+}
+
+fn active_monitor(st: UnixOverlayState) -> biopsy.core.geometry.PixelRect {
+    let i: u64 = 0u64
+    while i < st.monitors.len() {
+        let m = st.monitors[i]
+        if biopsy.core.geometry.rect_contains(m, st.cursor_x, st.cursor_y) {
+            return m
+        }
+        i += 1u64
+    }
+    if st.monitors.len() > 0u64 { st.monitors[0u64] } else { st.bounds }
+}
+
+fn sample_bgra(frame: [u8], w: i32, h: i32, lx: i32, ly: i32) -> (u8, u8, u8) {
+    let cx = std.num.clamp(lx, 0i32, w - 1i32)
+    let cy = std.num.clamp(ly, 0i32, h - 1i32)
+    let off = (cy.to_u64() * w.to_u64() + cx.to_u64()) * 4u64
+    if off + 2u64 >= frame.len() { return (0u8, 0u8, 0u8) }
+    (frame[off + 2u64], frame[off + 1u64], frame[off])
+}
+
+fn selection_rect(st: UnixOverlayState) -> Option<biopsy.core.geometry.PixelRect> {
+    if st.dragging {
+        if st.mode == biopsy.core.mode.Mode.Freeform {
+            return biopsy.core.geometry.bounds_of(st.free_xs.view_of(), st.free_ys.view_of())
+        }
+        let r = biopsy.core.geometry.constrained_drag_rect(st.press_x, st.press_y, st.cursor_x, st.cursor_y, st.shift_held)
+        if r.width > 1i32 && r.height > 1i32 { return .Some(r) }
+        return .None
+    }
+    if st.mode == biopsy.core.mode.Mode.Window {
+        let i: u64 = 0u64
+        while i < st.windows.len() {
+            let wr = st.windows[i]
+            if biopsy.core.geometry.rect_contains(wr, st.cursor_x, st.cursor_y) {
+                return .Some(wr)
+            }
+            i += 1u64
+        }
+    } else if st.mode == biopsy.core.mode.Mode.Screen {
+        return .Some(active_monitor(st))
+    }
+    .None
+}
+
+fn hit_toolbar(st: UnixOverlayState, lx: f32, ly: f32) -> i32 {
+    let i: u64 = 0u64
+    while i < st.hits.len() {
+        let h = st.hits[i]
+        if lx >= h.x && lx <= h.x + h.w && ly >= h.y && ly <= h.y + h.h {
+            return h.kind
+        }
+        i += 1u64
+    }
+    -1i32
+}
+
+fn draw_toolbar(mut c: biopsy.ui.canvas.Canvas, mut st: UnixOverlayState) needs { biopsy.platform.unix.UnixApi } {
+    let mon = active_monitor(st)
+    let p = st.theme
+    let bar_h = 44.0f32
+    let btn_h = 30.0f32
+    let gap = 5.0f32
+    let pad_x = 12.0f32
+
+    let labels = ["Region", "Window", "Screen", "Free", "Draw", "Video", "Text", "Color"]
+    let keys = ["R", "W", "S", "F", "D", "V", "T", "C"]
+    let kinds = [0i32, 1i32, 2i32, 3i32, 4i32, 5i32, 6i32, 7i32]
+
+    let widths: Vec<f32> = []
+    let total_w = pad_x + 22.0f32 + 12.0f32 // biopsy mark + divider
+    let i: u64 = 0u64
+    while i < labels.len() {
+        if i == 4u64 { total_w += 11.0f32 } // divider between modes and tools
+        let (lw, _) = biopsy.platform.unix.measure_text(labels[i], 13i32, 1i32)
+        let (kw, _) = biopsy.platform.unix.measure_text(keys[i], 10i32, 2i32)
+        let chip_w = biopsy.core.toolbar.kbd_chip_width(kw.to_f32(), 1.0f32)
+        let bw = 24.0f32 + lw.to_f32() + 8.0f32 + chip_w + 10.0f32
+        widths.push(bw)
+        total_w += bw + gap
+        i += 1u64
+    }
+    let close_w = 28.0f32
+    total_w += 9.0f32 + close_w + pad_x
+
+    let mon_lx = (mon.left - st.bounds.left).to_f32()
+    let mon_ly = (mon.top - st.bounds.top).to_f32()
+    let bar_x = mon_lx + (mon.width.to_f32() - total_w) * 0.5f32
+    let bar_y = match st.dock {
+        biopsy.core.toolbar.ToolbarDock.Bottom => mon_ly + mon.height.to_f32() - bar_h - 22.0f32
+        biopsy.core.toolbar.ToolbarDock.Top => mon_ly + 22.0f32
+    }
+    st.bar_x = bar_x
+    st.bar_y = bar_y
+    st.bar_w = total_w
+    st.bar_h = bar_h
+
+    let cur_lx = (st.cursor_x - st.bounds.left).to_f32()
+    let cur_ly = (st.cursor_y - st.bounds.top).to_f32()
+    let near = biopsy.core.toolbar.near_bar(bar_x, bar_y, bar_x + total_w, bar_y + bar_h, cur_lx, cur_ly, 48.0f32)
+    let on_bar = cur_lx >= bar_x && cur_lx <= bar_x + total_w && cur_ly >= bar_y && cur_ly <= bar_y + bar_h
+    let alpha_scale = if st.dragging { 0.55f32 } else if near && !on_bar { 0.18f32 } else { 1.0f32 }
+
+    let panel_bg = biopsy.ui.canvas.scale_alpha(p.ink_panel, alpha_scale)
+    let ring = biopsy.ui.canvas.scale_alpha(p.glass_ring, alpha_scale)
+    let rule = biopsy.ui.canvas.scale_alpha(p.rule, alpha_scale)
+    biopsy.ui.canvas.fill_rounded_rect(mut c, bar_x, bar_y, total_w, bar_h, 22.0f32, panel_bg)
+    biopsy.ui.canvas.stroke_rounded_rect(mut c, bar_x, bar_y, total_w, bar_h, 22.0f32, 1.0f32, ring)
+
+    let cx = bar_x + pad_x
+    let cy = bar_y + bar_h * 0.5f32
+    biopsy.ui.canvas.draw_biopsy_mark(mut c, cx + 9.0f32, cy, 15.0f32, biopsy.ui.canvas.scale_alpha(p.text, alpha_scale))
+    cx += 22.0f32
+    biopsy.ui.canvas.fill_rect(mut c, (cx + 4.0f32).to_i32(), (bar_y + 11.0f32).to_i32(), 1i32, 22i32, rule)
+    cx += 12.0f32
+
+    st.hits = []
+    let btn_y = bar_y + (bar_h - btn_h) * 0.5f32
+    let j: u64 = 0u64
+    while j < labels.len() {
+        if j == 4u64 {
+            biopsy.ui.canvas.fill_rect(mut c, (cx + 2.0f32).to_i32(), (bar_y + 11.0f32).to_i32(), 1i32, 22i32, rule)
+            cx += 11.0f32
+        }
+        let bw = widths[j]
+        let kind = kinds[j]
+        st.hits.push(BarHit { x: cx, y: btn_y, w: bw, h: btn_h, kind: kind })
+        let active = (kind == 0i32 && st.mode == biopsy.core.mode.Mode.Region)
+            || (kind == 1i32 && st.mode == biopsy.core.mode.Mode.Window)
+            || (kind == 2i32 && st.mode == biopsy.core.mode.Mode.Screen)
+            || (kind == 3i32 && st.mode == biopsy.core.mode.Mode.Freeform)
+            || (kind == 4i32 && st.tool == biopsy.core.mode.Tool.Draw)
+            || (kind == 5i32 && st.tool == biopsy.core.mode.Tool.Record)
+            || (kind == 6i32 && st.tool == biopsy.core.mode.Tool.Text)
+            || (kind == 7i32 && st.tool == biopsy.core.mode.Tool.Color)
+        let hovered = cur_lx >= cx && cur_lx <= cx + bw && cur_ly >= btn_y && cur_ly <= btn_y + btn_h
+        if active {
+            biopsy.ui.canvas.fill_rounded_rect(mut c, cx, btn_y, bw, btn_h, 15.0f32, biopsy.ui.canvas.scale_alpha(p.accent, alpha_scale))
+        } else if hovered {
+            biopsy.ui.canvas.fill_rounded_rect(mut c, cx, btn_y, bw, btn_h, 15.0f32, biopsy.ui.canvas.scale_alpha(p.hover, alpha_scale))
+        }
+        let fg = biopsy.ui.canvas.scale_alpha(if active { p.accent_fg } else { p.text }, alpha_scale)
+        biopsy.ui.canvas.draw_icon(mut c, kind, cx + 13.0f32, cy, fg)
+        let (lw, _) = biopsy.platform.unix.measure_text(labels[j], 13i32, 1i32)
+        biopsy.platform.unix.draw_text_rgba(mut c, (cx + 23.0f32).to_i32(), btn_y.to_i32(), lw + 4i32, btn_h.to_i32(), labels[j], 13i32, 1i32, fg, biopsy.platform.unix.ALIGN_LEFT)
+
+        let (kw, _) = biopsy.platform.unix.measure_text(keys[j], 10i32, 2i32)
+        let chip_w = biopsy.core.toolbar.kbd_chip_width(kw.to_f32(), 1.0f32)
+        let chip_h = biopsy.core.toolbar.kbd_chip_height(1.0f32)
+        let chip_x = cx + bw - chip_w - 6.0f32
+        let chip_y = bar_y + (bar_h - chip_h) * 0.5f32
+        let chip_bg = biopsy.ui.canvas.scale_alpha(if active { p.kbd_active_bg } else { p.surface_2 }, alpha_scale)
+        let chip_bd = biopsy.ui.canvas.scale_alpha(if active { p.kbd_active_border } else { p.rule }, alpha_scale)
+        biopsy.ui.canvas.fill_rounded_rect(mut c, chip_x, chip_y, chip_w, chip_h, 5.0f32, chip_bg)
+        biopsy.ui.canvas.stroke_rounded_rect(mut c, chip_x, chip_y, chip_w, chip_h, 5.0f32, 1.0f32, chip_bd)
+        let chip_fg = biopsy.ui.canvas.scale_alpha(if active { p.accent_fg } else { p.text_dim }, alpha_scale)
+        biopsy.platform.unix.draw_text_rgba(mut c, chip_x.to_i32(), chip_y.to_i32(), chip_w.to_i32(), chip_h.to_i32(), keys[j], 10i32, 2i32, chip_fg, biopsy.platform.unix.ALIGN_CENTER)
+
+        cx += bw + gap
+        j += 1u64
+    }
+
+    biopsy.ui.canvas.fill_rect(mut c, (cx + 1.0f32).to_i32(), (bar_y + 11.0f32).to_i32(), 1i32, 22i32, rule)
+    cx += 9.0f32
+    st.hits.push(BarHit { x: cx, y: btn_y, w: close_w, h: btn_h, kind: 8i32 })
+    let close_hov = cur_lx >= cx && cur_lx <= cx + close_w && cur_ly >= btn_y && cur_ly <= btn_y + btn_h
+    if close_hov {
+        biopsy.ui.canvas.fill_rounded_rect(mut c, cx, btn_y, close_w, btn_h, 14.0f32, biopsy.ui.canvas.scale_alpha(p.hover, alpha_scale))
+    }
+    biopsy.ui.canvas.draw_icon(mut c, 8i32, cx + close_w * 0.5f32, cy, biopsy.ui.canvas.scale_alpha(p.text_dim, alpha_scale))
+}
+
+fn draw_loupe(mut c: biopsy.ui.canvas.Canvas, st: UnixOverlayState) needs { biopsy.platform.unix.UnixApi } {
+    if !st.show_loupe && st.tool != biopsy.core.mode.Tool.Color {
+        return
+    }
+    let lx = st.cursor_x - st.bounds.left
+    let ly = st.cursor_y - st.bounds.top
+    let box_w = 132i32
+    let box_h = 152i32
+    let ox = if lx + 24i32 + box_w < c.width { lx + 24i32 } else { lx - box_w - 24i32 }
+    let oy = if ly + 24i32 + box_h < c.height { ly + 24i32 } else { ly - box_h - 24i32 }
+    ox = std.num.clamp(ox, 8i32, std.num.max(8i32, c.width - box_w - 8i32))
+    oy = std.num.clamp(oy, 8i32, std.num.max(8i32, c.height - box_h - 8i32))
+
+    let p = st.theme
+    biopsy.ui.canvas.fill_rounded_rect(mut c, ox.to_f32(), oy.to_f32(), box_w.to_f32(), box_h.to_f32(), 12.0f32, p.ink_panel)
+    biopsy.ui.canvas.stroke_rounded_rect(mut c, ox.to_f32(), oy.to_f32(), box_w.to_f32(), box_h.to_f32(), 12.0f32, 1.0f32, p.glass_ring)
+
+    let grid_x = ox + 10i32
+    let grid_y = oy + 10i32
+    let cell = 10i32
+    let dy: i32 = -5i32
+    while dy <= 5i32 {
+        let dx: i32 = -5i32
+        while dx <= 5i32 {
+            let (pr, pg, pb) = sample_bgra(st.frame.view_of(), c.width, c.height, lx + dx, ly + dy)
+            biopsy.ui.canvas.fill_rect(mut c, grid_x + (dx + 5i32) * cell, grid_y + (dy + 5i32) * cell, cell, cell, biopsy.core.palette.rgb(pr, pg, pb, 1.0f32))
+            dx += 1i32
+        }
+        dy += 1i32
+    }
+    biopsy.ui.canvas.stroke_rounded_rect(mut c, (grid_x + 5i32 * cell).to_f32(), (grid_y + 5i32 * cell).to_f32(), cell.to_f32(), cell.to_f32(), 1.0f32, 1.5f32, p.selection)
+
+    let (cr, cg, cb) = sample_bgra(st.frame.view_of(), c.width, c.height, lx, ly)
+    let sw_x = ox + 10i32
+    let sw_y = oy + 126i32
+    biopsy.ui.canvas.fill_rounded_rect(mut c, sw_x.to_f32(), sw_y.to_f32(), 16.0f32, 16.0f32, 4.0f32, biopsy.core.palette.rgb(cr, cg, cb, 1.0f32))
+    biopsy.ui.canvas.stroke_rounded_rect(mut c, sw_x.to_f32(), sw_y.to_f32(), 16.0f32, 16.0f32, 4.0f32, 1.0f32, p.rule)
+    let hex = biopsy.core.cli.hex_rgb(cr, cg, cb)
+    biopsy.platform.unix.draw_text_rgba(mut c, ox + 32i32, oy + 124i32, 92i32, 20i32, hex, 12i32, 2i32, p.text, biopsy.platform.unix.ALIGN_LEFT)
+}
+
+pub fn render_unix_overlay(mut c: biopsy.ui.canvas.Canvas, mut st: UnixOverlayState) needs { biopsy.platform.unix.UnixApi } {
+    biopsy.ui.canvas.copy_full(mut c, st.shaded.view_of())
+    let sel = selection_rect(st)
+    match sel {
+        .Some(r) => {
+            let lx = r.left - st.bounds.left
+            let ly = r.top - st.bounds.top
+            biopsy.ui.canvas.copy_rect_from(mut c, st.frame.view_of(), lx, ly, r.width, r.height)
+            biopsy.ui.canvas.stroke_rounded_rect(mut c, lx.to_f32() - 1.0f32, ly.to_f32() - 1.0f32, r.width.to_f32() + 2.0f32, r.height.to_f32() + 2.0f32, 2.0f32, 1.5f32, st.theme.selection_shadow)
+            biopsy.ui.canvas.stroke_rounded_rect(mut c, lx.to_f32(), ly.to_f32(), r.width.to_f32(), r.height.to_f32(), 1.0f32, 1.5f32, st.theme.selection)
+            let dim_txt = "${r.width} x ${r.height}"
+            let (tw, _) = biopsy.platform.unix.measure_text(dim_txt, 12i32, 2i32)
+            let pw = tw + 16i32
+            let ph = 24i32
+            let px = std.num.clamp(lx, 8i32, std.num.max(8i32, c.width - pw - 8i32))
+            let py = if ly >= ph + 10i32 { ly - ph - 8i32 } else { ly + 8i32 }
+            biopsy.ui.canvas.fill_rounded_rect(mut c, px.to_f32(), py.to_f32(), pw.to_f32(), ph.to_f32(), 8.0f32, st.theme.ink_panel)
+            biopsy.platform.unix.draw_text_rgba(mut c, px, py, pw, ph, dim_txt, 12i32, 2i32, st.theme.text, biopsy.platform.unix.ALIGN_CENTER)
+        }
+        .None => {}
+    }
+
+    if st.mode == biopsy.core.mode.Mode.Freeform && st.free_xs.len() > 1u64 {
+        let fxs: Vec<f32> = []
+        let fys: Vec<f32> = []
+        let i: u64 = 0u64
+        while i < st.free_xs.len() {
+            fxs.push((st.free_xs[i] - st.bounds.left).to_f32())
+            fys.push((st.free_ys[i] - st.bounds.top).to_f32())
+            i += 1u64
+        }
+        biopsy.ui.canvas.draw_polyline_aa(mut c, fxs.view_of(), fys.view_of(), 2.0f32, st.theme.selection)
+    }
+
+    if st.show_crosshair && !st.dragging {
+        let clx = st.cursor_x - st.bounds.left
+        let cly = st.cursor_y - st.bounds.top
+        biopsy.ui.canvas.draw_dashed_hline(mut c, 0i32, c.width, cly, 6i32, 5i32, st.theme.crosshair)
+        biopsy.ui.canvas.draw_dashed_vline(mut c, clx, 0i32, c.height, 6i32, 5i32, st.theme.crosshair)
+    }
+
+    // Particles
+    let pi: u64 = 0u64
+    while pi < st.particles.items.len() {
+        let pt = st.particles.items[pi]
+        let a = std.num.clamp(pt.life / pt.max_life, 0.0f32, 1.0f32)
+        biopsy.ui.canvas.fill_rect(mut c, (pt.x - st.bounds.left.to_f32()).to_i32(), (pt.y - st.bounds.top.to_f32()).to_i32(), pt.size.to_i32(), pt.size.to_i32(), biopsy.core.palette.rgb(pt.r, pt.g, pt.b, a))
+        pi += 1u64
+    }
+
+    draw_loupe(mut c, st)
+    draw_toolbar(mut c, mut st)
+}
+
+fn apply_toolbar_click(mut st: UnixOverlayState, kind: i32) needs { biopsy.platform.unix.UnixApi } {
+    if kind == 0i32 { st.mode = biopsy.core.mode.Mode.Region }
+    else if kind == 1i32 {
+        st.mode = biopsy.core.mode.Mode.Window
+        if !st.windows_loaded {
+            st.windows = biopsy.platform.unix.list_windows()
+            st.windows_loaded = true
+        }
+    }
+    else if kind == 2i32 { st.mode = biopsy.core.mode.Mode.Screen }
+    else if kind == 3i32 { st.mode = biopsy.core.mode.Mode.Freeform }
+    else if kind == 4i32 { st.tool = if st.tool == biopsy.core.mode.Tool.Draw { biopsy.core.mode.Tool.Snip } else { biopsy.core.mode.Tool.Draw } }
+    else if kind == 5i32 { st.tool = if st.tool == biopsy.core.mode.Tool.Record { biopsy.core.mode.Tool.Snip } else { biopsy.core.mode.Tool.Record } }
+    else if kind == 6i32 { st.tool = if st.tool == biopsy.core.mode.Tool.Text { biopsy.core.mode.Tool.Snip } else { biopsy.core.mode.Tool.Text } }
+    else if kind == 7i32 { st.tool = if st.tool == biopsy.core.mode.Tool.Color { biopsy.core.mode.Tool.Snip } else { biopsy.core.mode.Tool.Color } }
+    else if kind == 8i32 { st.done = true; st.accepted = false }
+}
+
+pub fn run_unix_overlay(
+    bounds: biopsy.core.geometry.PixelRect,
+    move monitors: Vec<biopsy.core.geometry.PixelRect>,
+    move frame: Vec<u8>,
+    init_mode: biopsy.core.mode.Mode,
+    cfg: biopsy.core.settings.Settings,
+    offscreen: bool
+) -> UnixOverlayOutcome needs { biopsy.platform.unix.UnixApi } {
+    let dark = biopsy.platform.unix.is_dark_mode()
+    let theme = biopsy.core.palette.for_mode(if dark { biopsy.core.palette.ThemeMode.Dark } else { biopsy.core.palette.ThemeMode.Light })
+    let shaded = Vec.filled<u8>(frame.len(), 0u8)
+    biopsy.core.cli.build_shaded_into(frame.view_of(), mut shaded, bounds.width, bounds.height, theme.shade)
+    let (cx0, cy0) = biopsy.platform.unix.cursor_pos()
+    let mon0 = if monitors.len() > 0u64 { monitors[0u64] } else { bounds }
+    let init_dock = biopsy.core.toolbar.toolbar_dock_for(cy0, mon0)
+
+    let st = UnixOverlayState {
+        bounds: bounds
+        monitors: move monitors
+        frame: move frame
+        shaded: move shaded
+        windows: if init_mode == biopsy.core.mode.Mode.Window { biopsy.platform.unix.list_windows() } else { [] }
+        windows_loaded: init_mode == biopsy.core.mode.Mode.Window
+        mode: init_mode
+        tool: biopsy.core.mode.Tool.Snip
+        cursor_x: cx0
+        cursor_y: cy0
+        press_x: cx0
+        press_y: cy0
+        pressed: false
+        dragging: false
+        dock: init_dock
+        bar_x: 0.0f32
+        bar_y: 0.0f32
+        bar_w: 0.0f32
+        bar_h: 0.0f32
+        hits: []
+        space_held: false
+        shift_held: false
+        show_loupe: cfg.show_loupe
+        show_crosshair: cfg.show_crosshair
+        free_xs: []
+        free_ys: []
+        particles: biopsy.core.particles.new_system(0xB105u32)
+        theme: theme
+        done: false
+        accepted: false
+        result_rect: biopsy.core.geometry.PixelRect { left: 0i32, top: 0i32, width: 0i32, height: 0i32 }
+        picked_color: false
+        pick_r: 0u8
+        pick_g: 0u8
+        pick_b: 0u8
+    }
+
+    let canvas = biopsy.ui.canvas.new_canvas(bounds.width, bounds.height)
+    let win = biopsy.platform.unix.win_open(biopsy.platform.unix.WIN_OVERLAY, bounds, offscreen, "biopsy")
+    if win == 0u64 {
+        return UnixOverlayOutcome {
+            accepted: false
+            rect: st.result_rect
+            mode: st.mode
+            tool: st.tool
+            picked_color: false
+            r: 0u8, g: 0u8, b: 0u8
+            free_xs: [], free_ys: []
+        }
+    }
+    defer { biopsy.platform.unix.win_close(win) }
+
+    render_unix_overlay(mut canvas, mut st)
+    let _ = biopsy.platform.unix.win_present(win, canvas.pixels.view_of(), canvas.width, canvas.height)
+
+    // In offscreen smoke test mode, present once and exit cleanly after brief verify frame.
+    if offscreen {
+        biopsy.platform.unix.sleep_ms(60u32)
+        return UnixOverlayOutcome {
+            accepted: false
+            rect: st.result_rect
+            mode: st.mode
+            tool: st.tool
+            picked_color: false
+            r: 0u8, g: 0u8, b: 0u8
+            free_xs: [], free_ys: []
+        }
+    }
+
+    let dirty = false
+    while !st.done {
+        let ev = biopsy.platform.unix.win_poll_event(win, 16i32)
+        if ev.kind == biopsy.platform.unix.EV_CLOSE {
+            st.done = true
+        } else if ev.kind == biopsy.platform.unix.EV_MOUSE_MOVE {
+            let nx = st.bounds.left + ev.a
+            let ny = st.bounds.top + ev.b
+            if st.dragging && st.space_held {
+                st.press_x += nx - st.cursor_x
+                st.press_y += ny - st.cursor_y
+            }
+            st.cursor_x = nx
+            st.cursor_y = ny
+            st.shift_held = (ev.mods & biopsy.platform.unix.MOD_SHIFT) != 0i32
+            if st.pressed && !st.dragging {
+                let dx = nx - st.press_x
+                let dy = ny - st.press_y
+                if dx * dx + dy * dy >= 16i32 { st.dragging = true }
+            }
+            if st.dragging {
+                if st.mode == biopsy.core.mode.Mode.Freeform {
+                    st.free_xs.push(nx)
+                    st.free_ys.push(ny)
+                }
+                let mon = active_monitor(st)
+                let sel_top = std.num.min(st.press_y, st.cursor_y)
+                let sel_bot = std.num.max(st.press_y, st.cursor_y)
+                st.dock = biopsy.core.toolbar.dodge_dock_for_drag(st.dock, st.cursor_y, sel_top, sel_bot, mon, 96i32)
+                if cfg.particles == biopsy.core.settings.ParticleMode.WhileDragging {
+                    let (pr, pg, pb) = sample_bgra(st.frame.view_of(), canvas.width, canvas.height, ev.a, ev.b)
+                    biopsy.core.particles.trail(mut st.particles, nx.to_f32(), ny.to_f32(), pr, pg, pb)
+                }
+            }
+            dirty = true
+        } else if ev.kind == biopsy.platform.unix.EV_MOUSE_DOWN {
+            if ev.c == 2i32 {
+                st.done = true
+            } else {
+                let hit = hit_toolbar(st, ev.a.to_f32(), ev.b.to_f32())
+                if hit >= 0i32 {
+                    apply_toolbar_click(mut st, hit)
+                    dirty = true
+                } else if st.tool == biopsy.core.mode.Tool.Color {
+                    let (pr, pg, pb) = sample_bgra(st.frame.view_of(), canvas.width, canvas.height, ev.a, ev.b)
+                    st.picked_color = true
+                    st.pick_r = pr; st.pick_g = pg; st.pick_b = pb
+                    st.accepted = true
+                    st.done = true
+                } else if st.mode == biopsy.core.mode.Mode.Window || st.mode == biopsy.core.mode.Mode.Screen {
+                    match selection_rect(st) {
+                        .Some(r) => { st.result_rect = r; st.accepted = true; st.done = true }
+                        .None => {}
+                    }
+                } else {
+                    st.pressed = true
+                    st.dragging = false
+                    st.press_x = st.bounds.left + ev.a
+                    st.press_y = st.bounds.top + ev.b
+                    st.free_xs = [st.press_x]
+                    st.free_ys = [st.press_y]
+                }
+            }
+        } else if ev.kind == biopsy.platform.unix.EV_MOUSE_UP && st.pressed {
+            st.pressed = false
+            match selection_rect(st) {
+                .Some(r) => { st.result_rect = r; st.accepted = true; st.done = true }
+                .None => { st.dragging = false; dirty = true }
+            }
+        } else if ev.kind == biopsy.platform.unix.EV_KEY_DOWN {
+            let k = ev.a
+            if k == 27i32 { st.done = true; st.accepted = false }
+            else if k == 9i32 { st.dock = biopsy.core.toolbar.flip_dock(st.dock); dirty = true }
+            else if k == 32i32 { st.space_held = true }
+            else if k == 13i32 {
+                match selection_rect(st) {
+                    .Some(r) => { st.result_rect = r; st.accepted = true; st.done = true }
+                    .None => { st.result_rect = active_monitor(st); st.accepted = true; st.done = true }
+                }
+            }
+            else if k == 82i32 { apply_toolbar_click(mut st, 0i32); dirty = true }
+            else if k == 87i32 { apply_toolbar_click(mut st, 1i32); dirty = true }
+            else if k == 83i32 { apply_toolbar_click(mut st, 2i32); dirty = true }
+            else if k == 70i32 { apply_toolbar_click(mut st, 3i32); dirty = true }
+            else if k == 68i32 { apply_toolbar_click(mut st, 4i32); dirty = true }
+            else if k == 86i32 { apply_toolbar_click(mut st, 5i32); dirty = true }
+            else if k == 84i32 { apply_toolbar_click(mut st, 6i32); dirty = true }
+            else if k == 67i32 { apply_toolbar_click(mut st, 7i32); dirty = true }
+        } else if ev.kind == biopsy.platform.unix.EV_KEY_UP && ev.a == 32i32 {
+            st.space_held = false
+        }
+
+        if !biopsy.core.particles.is_empty(st.particles) {
+            biopsy.core.particles.advance(mut st.particles, 0.016f32)
+            dirty = true
+        }
+        if dirty && !st.done {
+            render_unix_overlay(mut canvas, mut st)
+            let _ = biopsy.platform.unix.win_present(win, canvas.pixels.view_of(), canvas.width, canvas.height)
+            dirty = false
+        }
+    }
+
+    UnixOverlayOutcome {
+        accepted: st.accepted
+        rect: st.result_rect
+        mode: st.mode
+        tool: st.tool
+        picked_color: st.picked_color
+        r: st.pick_r, g: st.pick_g, b: st.pick_b
+        free_xs: move st.free_xs
+        free_ys: move st.free_ys
+    }
+}
+
+pub fn render_unix_overlay_preview(w: i32, h: i32) -> Vec<u8> needs { biopsy.platform.unix.UnixApi } {
+    let base = Vec.filled<u8>(w.to_u64() * h.to_u64() * 4u64, 255u8)
+    let y: i32 = 0i32
+    while y < h {
+        let x: i32 = 0i32
+        while x < w {
+            let off = (y.to_u64() * w.to_u64() + x.to_u64()) * 4u64
+            base[off] = (232i32 - (y * 28i32) / h).to_u8()
+            base[off + 1u64] = (226i32 - (x * 20i32) / w).to_u8()
+            base[off + 2u64] = (224i32 - (y * 16i32) / h).to_u8()
+            base[off + 3u64] = 255u8
+            x += 1i32
+        }
+        y += 1i32
+    }
+    let bounds = biopsy.core.geometry.PixelRect { left: 0i32, top: 0i32, width: w, height: h }
+    let theme = biopsy.core.palette.light()
+    let shaded = Vec.filled<u8>(base.len(), 0u8)
+    biopsy.core.cli.build_shaded_into(base.view_of(), mut shaded, w, h, theme.shade)
+    let st = UnixOverlayState {
+        bounds: bounds
+        monitors: [bounds]
+        frame: move base
+        shaded: move shaded
+        windows: []
+        windows_loaded: true
+        mode: biopsy.core.mode.Mode.Region
+        tool: biopsy.core.mode.Tool.Snip
+        cursor_x: w * 65i32 / 100i32
+        cursor_y: h * 62i32 / 100i32
+        press_x: w * 22i32 / 100i32
+        press_y: h * 20i32 / 100i32
+        pressed: true
+        dragging: true
+        dock: biopsy.core.toolbar.ToolbarDock.Bottom
+        bar_x: 0.0f32, bar_y: 0.0f32, bar_w: 0.0f32, bar_h: 0.0f32
+        hits: []
+        space_held: false, shift_held: false
+        show_loupe: true, show_crosshair: false
+        free_xs: [], free_ys: []
+        particles: biopsy.core.particles.new_system(1u32)
+        theme: theme
+        done: false, accepted: false
+        result_rect: bounds
+        picked_color: false, pick_r: 0u8, pick_g: 0u8, pick_b: 0u8
+    }
+    let c = biopsy.ui.canvas.new_canvas(w, h)
+    render_unix_overlay(mut c, mut st)
+    move c.pixels
+}

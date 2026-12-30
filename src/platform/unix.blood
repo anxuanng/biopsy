@@ -1,0 +1,370 @@
+namespace biopsy.platform.unix
+
+/// Safe Blood wrappers around the unified macOS + Linux native C ABI (`biopsy_unix_*`).
+pub const OS_MACOS: i32 = 1i32
+pub const OS_LINUX_X11: i32 = 2i32
+pub const OS_LINUX_WAYLAND: i32 = 3i32
+pub const OS_LINUX_HEADLESS: i32 = 4i32
+
+pub const WIN_OVERLAY: i32 = 0i32
+pub const WIN_MARKUP: i32 = 1i32
+pub const WIN_CARD: i32 = 2i32
+pub const WIN_PIN: i32 = 3i32
+
+pub const EV_NONE: i32 = 0i32
+pub const EV_MOUSE_MOVE: i32 = 1i32
+pub const EV_MOUSE_DOWN: i32 = 2i32
+pub const EV_MOUSE_UP: i32 = 3i32
+pub const EV_KEY_DOWN: i32 = 4i32
+pub const EV_KEY_UP: i32 = 5i32
+pub const EV_WHEEL: i32 = 6i32
+pub const EV_CLOSE: i32 = 7i32
+pub const EV_DBLCLICK: i32 = 8i32
+pub const EV_RESIZE: i32 = 9i32
+
+pub const MOD_SHIFT: i32 = 1i32
+pub const MOD_CTRL: i32 = 2i32
+pub const MOD_ALT: i32 = 4i32
+
+pub const ALIGN_LEFT: i32 = 0i32
+pub const ALIGN_CENTER: i32 = 1i32
+pub const ALIGN_RIGHT: i32 = 2i32
+
+@derive(Copy, Eq)
+pub struct UnixMonitor {
+    pub index: u32
+    pub rect: biopsy.core.geometry.PixelRect
+    pub primary: bool
+}
+
+@derive(Copy, Eq)
+pub struct WinEvent {
+    pub kind: i32
+    pub a: i32
+    pub b: i32
+    pub c: i32
+    pub d: i32
+    pub mods: i32
+}
+
+extern service UnixApi {
+    fn os_kind() -> i32 = "biopsy_unix_os_kind"
+    fn is_dark_mode() -> i32 = "biopsy_unix_is_dark_mode"
+    fn home_dir(@ptr mut out_buf: [u8], out_cap: i32) -> i32 = "biopsy_unix_home_dir"
+    fn exe_path(@ptr mut out_buf: [u8], out_cap: i32) -> i32 = "biopsy_unix_exe_path"
+    fn timestamp(@ptr mut out_buf: [u8], out_cap: i32) -> i32 = "biopsy_unix_timestamp"
+    fn sleep_ms(ms: u32) = "biopsy_unix_sleep_ms"
+    fn open_path(@ptr path: [u8], path_len: i32, reveal_in_dir: i32) -> i32 = "biopsy_unix_open_path"
+    fn play_wav(@ptr wav: [u8], wav_len: i32) -> i32 = "biopsy_unix_play_wav"
+
+    fn list_monitors(@ptr mut out_rects: [i32], max_count: i32) -> i32 = "biopsy_unix_list_monitors"
+    fn list_windows(@ptr mut out_rects: [i32], max_count: i32) -> i32 = "biopsy_unix_list_windows"
+    fn capture_rect(x: i32, y: i32, w: i32, h: i32, @ptr mut out_bgra: [u8], out_cap: i32) -> i32 = "biopsy_unix_capture_rect"
+    fn cursor_pos(@ptr mut out_xy: [i32]) -> i32 = "biopsy_unix_cursor_pos"
+
+    fn clipboard_set_png(@ptr png: [u8], png_len: i32) -> i32 = "biopsy_unix_clipboard_set_png"
+    fn clipboard_set_text(@ptr txt: [u8], txt_len: i32) -> i32 = "biopsy_unix_clipboard_set_text"
+    fn ocr(@ptr img_path: [u8], path_len: i32, @ptr mut out_buf: [u8], out_cap: i32) -> i32 = "biopsy_unix_ocr"
+
+    fn win_open(kind: i32, x: i32, y: i32, w: i32, h: i32, offscreen: i32, @ptr title: [u8], title_len: i32) -> u64 = "biopsy_unix_win_open"
+    fn win_present(handle: u64, @ptr bgra: [u8], w: i32, h: i32) -> i32 = "biopsy_unix_win_present"
+    fn win_poll_event(handle: u64, @ptr mut out_ev6: [i32], wait_ms: i32) -> i32 = "biopsy_unix_win_poll_event"
+    fn win_move(handle: u64, x: i32, y: i32, w: i32, h: i32) -> i32 = "biopsy_unix_win_move"
+    fn win_set_opacity(handle: u64, alpha_0_255: i32) -> i32 = "biopsy_unix_win_set_opacity"
+    fn win_close(handle: u64) = "biopsy_unix_win_close"
+
+    fn measure_text(@ptr text: [u8], text_len: i32, size_px: i32, bold: i32, mono: i32, @ptr mut out_wh2: [i32]) -> i32 = "biopsy_unix_measure_text"
+    fn draw_text(@ptr mut bgra: [u8], buf_w: i32, buf_h: i32, x: i32, y: i32, w: i32, h: i32, @ptr text: [u8], text_len: i32, size_px: i32, bold: i32, mono: i32, r: i32, g: i32, b: i32, a: i32, align: i32) -> i32 = "biopsy_unix_draw_text"
+
+    fn ipc_listen(@ptr sock_path: [u8], path_len: i32) -> i32 = "biopsy_unix_ipc_listen"
+    fn ipc_poll(listen_fd: i32, @ptr mut out_buf: [u8], out_cap: i32, wait_ms: i32) -> i32 = "biopsy_unix_ipc_poll"
+    fn ipc_send(@ptr sock_path: [u8], path_len: i32, @ptr msg: [u8], msg_len: i32) -> i32 = "biopsy_unix_ipc_send"
+    fn ipc_close(listen_fd: i32, @ptr sock_path: [u8], path_len: i32) = "biopsy_unix_ipc_close"
+
+    fn daemon_setup(enable_hooks: i32, offscreen: i32) -> i32 = "biopsy_unix_daemon_setup"
+    fn daemon_poll_hotkey(@ptr mut out_buf: [u8], out_cap: i32) -> i32 = "biopsy_unix_daemon_poll_hotkey"
+    fn daemon_teardown() = "biopsy_unix_daemon_teardown"
+    fn install_autostart(@ptr exe_path: [u8], exe_len: i32, uninstall: i32) -> i32 = "biopsy_unix_install_autostart"
+}
+
+fn slice_to_str(buf: [u8], n: i32) -> str {
+    if n <= 0i32 {
+        return ""
+    }
+    let count = std.num.min(n.to_u64(), buf.len())
+    let out = Vec.with_capacity<u8>(count)
+    let i: u64 = 0u64
+    while i < count {
+        out.push(buf[i])
+        i += 1u64
+    }
+    std.text.from_utf8(out) ?? ""
+}
+
+pub fn os_name() -> str needs { UnixApi } {
+    let k = UnixApi.os_kind()
+    if k == OS_MACOS { "macos" }
+    else if k == OS_LINUX_X11 { "linux-x11" }
+    else if k == OS_LINUX_WAYLAND { "linux-wayland" }
+    else { "linux-headless" }
+}
+
+pub fn is_macos() -> bool needs { UnixApi } {
+    UnixApi.os_kind() == OS_MACOS
+}
+
+pub fn is_dark_mode() -> bool needs { UnixApi } {
+    UnixApi.is_dark_mode() != 0i32
+}
+
+pub fn home_dir() -> str needs { UnixApi } {
+    let buf = Vec.filled<u8>(1024u64, 0u8)
+    let n = UnixApi.home_dir(mut buf, 1024i32)
+    slice_to_str(buf.view_of(), n)
+}
+
+pub fn exe_path() -> str needs { UnixApi } {
+    let buf = Vec.filled<u8>(2048u64, 0u8)
+    let n = UnixApi.exe_path(mut buf, 2048i32)
+    slice_to_str(buf.view_of(), n)
+}
+
+pub fn timestamp_slug() -> str needs { UnixApi } {
+    let buf = Vec.filled<u8>(64u64, 0u8)
+    let n = UnixApi.timestamp(mut buf, 64i32)
+    let s = slice_to_str(buf.view_of(), n)
+    if std.text.len(s) == 0u64 { "biopsy-shot" } else { s }
+}
+
+pub fn sleep_ms(ms: u32) needs { UnixApi } {
+    UnixApi.sleep_ms(ms)
+}
+
+pub fn open_path(path: str, reveal_in_dir: bool) -> bool needs { UnixApi } {
+    let bytes = std.bytes.of_str(path)
+    UnixApi.open_path(bytes.view_of(), bytes.len().to_i32(), if reveal_in_dir { 1i32 } else { 0i32 }) != 0i32
+}
+
+pub fn play_wav(wav: [u8]) -> bool needs { UnixApi } {
+    UnixApi.play_wav(wav, wav.len().to_i32()) != 0i32
+}
+
+pub fn list_monitors() -> Vec<UnixMonitor> needs { UnixApi } {
+    let raw = Vec.filled<i32>(16u64 * 5u64, 0i32)
+    let count = UnixApi.list_monitors(mut raw, 16i32)
+    let out: Vec<UnixMonitor> = []
+    let i: i32 = 0i32
+    while i < count {
+        let base = (i * 5i32).to_u64()
+        let r = biopsy.core.geometry.PixelRect {
+            left: raw[base]
+            top: raw[base + 1u64]
+            width: raw[base + 2u64]
+            height: raw[base + 3u64]
+        }
+        out.push(UnixMonitor { index: i.to_u32(), rect: r, primary: raw[base + 4u64] != 0i32 })
+        i += 1i32
+    }
+    if out.len() == 0u64 {
+        out.push(UnixMonitor {
+            index: 0u32
+            rect: biopsy.core.geometry.PixelRect { left: 0i32, top: 0i32, width: 1280i32, height: 720i32 }
+            primary: true
+        })
+    }
+    out
+}
+
+pub fn virtual_bounds(monitors: [UnixMonitor]) -> biopsy.core.geometry.PixelRect {
+    if monitors.len() == 0u64 {
+        return biopsy.core.geometry.PixelRect { left: 0i32, top: 0i32, width: 1280i32, height: 720i32 }
+    }
+    let min_x = monitors[0u64].rect.left
+    let min_y = monitors[0u64].rect.top
+    let max_x = monitors[0u64].rect.left + monitors[0u64].rect.width
+    let max_y = monitors[0u64].rect.top + monitors[0u64].rect.height
+    let i: u64 = 1u64
+    while i < monitors.len() {
+        let r = monitors[i].rect
+        if r.left < min_x { min_x = r.left }
+        if r.top < min_y { min_y = r.top }
+        if r.left + r.width > max_x { max_x = r.left + r.width }
+        if r.top + r.height > max_y { max_y = r.top + r.height }
+        i += 1u64
+    }
+    biopsy.core.geometry.PixelRect { left: min_x, top: min_y, width: max_x - min_x, height: max_y - min_y }
+}
+
+pub fn list_windows() -> Vec<biopsy.core.geometry.PixelRect> needs { UnixApi } {
+    let raw = Vec.filled<i32>(64u64 * 4u64, 0i32)
+    let count = UnixApi.list_windows(mut raw, 64i32)
+    let out: Vec<biopsy.core.geometry.PixelRect> = []
+    let i: i32 = 0i32
+    while i < count {
+        let base = (i * 4i32).to_u64()
+        out.push(biopsy.core.geometry.PixelRect {
+            left: raw[base]
+            top: raw[base + 1u64]
+            width: raw[base + 2u64]
+            height: raw[base + 3u64]
+        })
+        i += 1i32
+    }
+    out
+}
+
+pub fn capture_rect(rect: biopsy.core.geometry.PixelRect) -> Vec<u8> needs { UnixApi } fails { std.sys.IoError } {
+    if rect.width <= 0i32 || rect.height <= 0i32 {
+        fail std.sys.IoError { kind: std.sys.IoKind.Invalid, path: "empty capture rect" }
+    }
+    let byte_len = rect.width.to_u64() * rect.height.to_u64() * 4u64
+    let buf = Vec.filled<u8>(byte_len, 0u8)
+    let ok = UnixApi.capture_rect(rect.left, rect.top, rect.width, rect.height, mut buf, byte_len.to_i32())
+    if ok == 0i32 {
+        fail std.sys.IoError { kind: std.sys.IoKind.Other { code: 1i32 }, path: "screen capture failed (check display/Screen Recording permission)" }
+    }
+    buf
+}
+
+pub fn cursor_pos() -> (i32, i32) needs { UnixApi } {
+    let xy = Vec.filled<i32>(2u64, 0i32)
+    let _ = UnixApi.cursor_pos(mut xy)
+    (xy[0u64], xy[1u64])
+}
+
+pub fn clipboard_set_png(png: [u8]) -> bool needs { UnixApi } {
+    UnixApi.clipboard_set_png(png, png.len().to_i32()) != 0i32
+}
+
+pub fn clipboard_set_text(txt: str) -> bool needs { UnixApi } {
+    let b = std.bytes.of_str(txt)
+    UnixApi.clipboard_set_text(b.view_of(), b.len().to_i32()) != 0i32
+}
+
+pub fn run_ocr(image_path: str) -> str needs { UnixApi } fails { std.sys.IoError } {
+    let p = std.bytes.of_str(image_path)
+    let buf = Vec.filled<u8>(65536u64, 0u8)
+    let n = UnixApi.ocr(p.view_of(), p.len().to_i32(), mut buf, 65536i32)
+    if n < 0i32 {
+        fail std.sys.IoError { kind: std.sys.IoKind.Other { code: 2i32 }, path: "OCR failed (requires macOS Vision or Linux tesseract)" }
+    }
+    let text = std.text.trim(slice_to_str(buf.view_of(), n))
+    if std.text.len(text) > 0u64 {
+        let _ = clipboard_set_text(text)
+    }
+    text
+}
+
+pub fn win_open(kind: i32, rect: biopsy.core.geometry.PixelRect, offscreen: bool, title: str) -> u64 needs { UnixApi } {
+    let tb = std.bytes.of_str(title)
+    UnixApi.win_open(kind, rect.left, rect.top, rect.width, rect.height, if offscreen { 1i32 } else { 0i32 }, tb.view_of(), tb.len().to_i32())
+}
+
+pub fn win_present(handle: u64, pixels: [u8], w: i32, h: i32) -> bool needs { UnixApi } {
+    if handle == 0u64 { return false }
+    UnixApi.win_present(handle, pixels, w, h) != 0i32
+}
+
+pub fn win_poll_event(handle: u64, wait_ms: i32) -> WinEvent needs { UnixApi } {
+    let ev = Vec.filled<i32>(6u64, 0i32)
+    let got = UnixApi.win_poll_event(handle, mut ev, wait_ms)
+    if got == 0i32 {
+        return WinEvent { kind: EV_NONE, a: 0i32, b: 0i32, c: 0i32, d: 0i32, mods: 0i32 }
+    }
+    WinEvent { kind: ev[0u64], a: ev[1u64], b: ev[2u64], c: ev[3u64], d: ev[4u64], mods: ev[5u64] }
+}
+
+pub fn win_move(handle: u64, x: i32, y: i32, w: i32, h: i32) needs { UnixApi } {
+    if handle != 0u64 {
+        let _ = UnixApi.win_move(handle, x, y, w, h)
+    }
+}
+
+pub fn win_set_opacity(handle: u64, alpha_0_255: i32) needs { UnixApi } {
+    if handle != 0u64 {
+        let _ = UnixApi.win_set_opacity(handle, alpha_0_255)
+    }
+}
+
+pub fn win_close(handle: u64) needs { UnixApi } {
+    if handle != 0u64 {
+        UnixApi.win_close(handle)
+    }
+}
+
+pub fn measure_text(text: str, size_px: i32, style_flags: i32) -> (i32, i32) needs { UnixApi } {
+    let tb = std.bytes.of_str(text)
+    let wh = Vec.filled<i32>(2u64, 0i32)
+    let bold = if (style_flags & 1i32) != 0i32 { 1i32 } else { 0i32 }
+    let mono = if (style_flags & 2i32) != 0i32 { 1i32 } else { 0i32 }
+    let _ = UnixApi.measure_text(tb.view_of(), tb.len().to_i32(), size_px, bold, mono, mut wh)
+    (wh[0u64], wh[1u64])
+}
+
+pub fn draw_text_rgba(
+    mut c: biopsy.ui.canvas.Canvas,
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    text: str,
+    size_px: i32,
+    style_flags: i32,
+    col: biopsy.core.palette.Rgba,
+    align: i32
+) needs { UnixApi } {
+    if std.text.len(text) == 0u64 || col.alpha <= 0.01f32 {
+        return
+    }
+    let tb = std.bytes.of_str(text)
+    let bold = if (style_flags & 1i32) != 0i32 { 1i32 } else { 0i32 }
+    let mono = if (style_flags & 2i32) != 0i32 { 1i32 } else { 0i32 }
+    let r = (std.num.clamp(col.red, 0.0f32, 1.0f32) * 255.0f32).to_i32()
+    let g = (std.num.clamp(col.green, 0.0f32, 1.0f32) * 255.0f32).to_i32()
+    let b = (std.num.clamp(col.blue, 0.0f32, 1.0f32) * 255.0f32).to_i32()
+    let a = (std.num.clamp(col.alpha, 0.0f32, 1.0f32) * 255.0f32).to_i32()
+    let _ = UnixApi.draw_text(mut c.pixels, c.width, c.height, x, y, w, h, tb.view_of(), tb.len().to_i32(), size_px, bold, mono, r, g, b, a, align)
+}
+
+pub fn ipc_listen(sock_path: str) -> i32 needs { UnixApi } {
+    let pb = std.bytes.of_str(sock_path)
+    UnixApi.ipc_listen(pb.view_of(), pb.len().to_i32())
+}
+
+pub fn ipc_poll(listen_fd: i32, wait_ms: i32) -> str needs { UnixApi } {
+    let buf = Vec.filled<u8>(512u64, 0u8)
+    let n = UnixApi.ipc_poll(listen_fd, mut buf, 512i32, wait_ms)
+    slice_to_str(buf.view_of(), n)
+}
+
+pub fn ipc_send(sock_path: str, msg: str) -> bool needs { UnixApi } {
+    let pb = std.bytes.of_str(sock_path)
+    let mb = std.bytes.of_str(msg)
+    UnixApi.ipc_send(pb.view_of(), pb.len().to_i32(), mb.view_of(), mb.len().to_i32()) != 0i32
+}
+
+pub fn ipc_close(listen_fd: i32, sock_path: str) needs { UnixApi } {
+    let pb = std.bytes.of_str(sock_path)
+    UnixApi.ipc_close(listen_fd, pb.view_of(), pb.len().to_i32())
+}
+
+pub fn daemon_setup(flags: i32) -> bool needs { UnixApi } {
+    let hooks = if (flags & 1i32) != 0i32 { 1i32 } else { 0i32 }
+    let off = if (flags & 2i32) != 0i32 { 1i32 } else { 0i32 }
+    UnixApi.daemon_setup(hooks, off) != 0i32
+}
+
+pub fn daemon_poll_hotkey() -> str needs { UnixApi } {
+    let buf = Vec.filled<u8>(256u64, 0u8)
+    let n = UnixApi.daemon_poll_hotkey(mut buf, 256i32)
+    slice_to_str(buf.view_of(), n)
+}
+
+pub fn daemon_teardown() needs { UnixApi } {
+    UnixApi.daemon_teardown()
+}
+
+pub fn install_autostart(exe: str, uninstall: bool) -> bool needs { UnixApi } {
+    let eb = std.bytes.of_str(exe)
+    UnixApi.install_autostart(eb.view_of(), eb.len().to_i32(), if uninstall { 1i32 } else { 0i32 }) != 0i32
+}
