@@ -2,7 +2,7 @@
 
 `biopsy` is a standalone [Blood](https://github.com/anomalyco/blood) port of `oh-snap` for **Windows, macOS, and Linux**. It ships as a single ~1.5 MB native binary with zero runtime dependencies.
 
-![biopsy overlay preview](docs/overlay.png)
+![biopsy overlay preview](assets/overlay.png)
 
 ## Status: v0.3.0
 
@@ -21,7 +21,7 @@ Shipped across Windows, macOS, and Linux:
 
 | Markup editor | Post-capture preview card |
 | --- | --- |
-| ![biopsy markup preview](docs/markup.png) | ![biopsy preview card](docs/card.png) |
+| ![biopsy markup preview](assets/markup.png) | ![biopsy preview card](assets/card.png) |
 
 ## Benchmarks
 
